@@ -1,0 +1,627 @@
+import React, { useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  CalendarClock,
+  Check,
+  CheckCircle2,
+  Loader2,
+  Plus,
+  Scale,
+} from "lucide-react";
+import {
+  DEFAULT_TODO_COLOR,
+  type DayCheckResponse,
+  type SavedResourceItem,
+  type TodoItem,
+  type WorkloadLevel,
+  getTodayDateString,
+  getTomorrowDateString,
+} from "../types";
+
+interface DayCheckTabProps {
+  todos: TodoItem[];
+  prefillDayTasks: string | null;
+  onClearPrefillDayTasks: () => void;
+  onAddTodo: (
+    text: string,
+    sourceTask?: string,
+    meta?: string,
+    dueDate?: string,
+    time?: string,
+    color?: string
+  ) => void;
+  onSaveNote: (note: {
+    kind: "steps" | "day-check";
+    title: string;
+    summary: string;
+    context: string;
+    items: SavedResourceItem[];
+  }) => void;
+  onContinueWithTask: (taskTitle?: string) => void;
+  onGoToNotes: () => void;
+}
+
+const CAPACITY_OPTIONS = [
+  "Náročný / unavený den (málo kapacity)",
+  "Běžný den (normální kapacita)",
+  "Dobrý den (hodně energie a času)",
+];
+
+const EXAMPLE_DAY_PLAN = [
+  "Dodělat prezentaci na zítřejší poradu",
+  "Odpovědět na 12 pracovních e-mailů",
+  "14:00 Zubař",
+  "Napsat úvod seminární práce",
+  "Nakoupit a uvařit večeři",
+  "18:30 Běh / cvičení",
+].join("\n");
+
+const USER_FEELING_OPTIONS = [
+  {
+    id: "handle",
+    label: "Zvládnu to dnes v pohodě",
+    note: "Skvělé — držte se hlavně postupného tempa a nezapomeňte na krátkou pauzu.",
+  },
+  {
+    id: "stretch",
+    label: "Bude to náročnější, ale zkusím to",
+    note: "Rozumné. Kdyby energie během dne klesla, klidně pak některý bod bez výčitek přesuňte na zítra.",
+  },
+  {
+    id: "trim",
+    label: "Uznávám, něco si raději přesunu",
+    note: "Chytré rozhodnutí. Vyberte si níže u jednotlivých bodů, co si necháte na dnes a co posunete na zítra.",
+  },
+] as const;
+
+function extractStartTime(slot: string): string {
+  const match = slot.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+  if (!match) return "";
+  const hh = match[1].padStart(2, "0");
+  const mm = match[2];
+  return `${hh}:${mm}`;
+}
+
+function getWorkloadDisplay(level: WorkloadLevel): {
+  label: string;
+  textColor: string;
+  bgColor: string;
+  borderColor: string;
+  Icon: React.ComponentType<{ className?: string }>;
+} {
+  switch (level) {
+    case "lehky":
+      return {
+        label: "Orientační odhad AI: Lehký a zvládnutelný den",
+        textColor: "text-[#0E3F30]",
+        bgColor: "bg-[#CFECE0]",
+        borderColor: "border-[#94CCB7]",
+        Icon: CheckCircle2,
+      };
+    case "primereny":
+      return {
+        label: "Orientační odhad AI: Přiměřený denní plán",
+        textColor: "text-amber-900",
+        bgColor: "bg-amber-50",
+        borderColor: "border-amber-200",
+        Icon: Scale,
+      };
+    case "pretizeny":
+      return {
+        label: "Orientační odhad AI: Na jeden den dost nabité (zkuste zvážit rezervy)",
+        textColor: "text-red-900",
+        bgColor: "bg-red-50",
+        borderColor: "border-red-200",
+        Icon: AlertTriangle,
+      };
+  }
+}
+
+export const DayCheckTab: React.FC<DayCheckTabProps> = ({
+  todos,
+  prefillDayTasks,
+  onClearPrefillDayTasks,
+  onAddTodo,
+  onSaveNote,
+  onContinueWithTask,
+  onGoToNotes,
+}) => {
+  const [tasksText, setTasksText] = useState("");
+  const [capacity, setCapacity] = useState(CAPACITY_OPTIONS[1]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<DayCheckResponse | null>(null);
+  const [userVerdict, setUserVerdict] = useState<string | null>(null);
+  const [itemChoices, setItemChoices] = useState<
+    Record<number, "today" | "later">
+  >({});
+
+  useEffect(() => {
+    if (prefillDayTasks) {
+      setTasksText(prefillDayTasks);
+      setResult(null);
+      setError(null);
+      setUserVerdict(null);
+      setItemChoices({});
+      onClearPrefillDayTasks();
+    }
+  }, [prefillDayTasks, onClearPrefillDayTasks]);
+
+  const activeTodos = todos.filter((t) => !t.completed);
+
+  const isTaskInTodo = (taskText: string) => {
+    const normalized = taskText.trim().toLowerCase();
+    return todos.some((item) => item.text.trim().toLowerCase() === normalized);
+  };
+
+  const handleLoadFromTodo = () => {
+    if (activeTodos.length === 0) return;
+    const lines = activeTodos
+      .map((t) => (t.time ? `${t.time} ${t.text}` : t.text))
+      .join("\n");
+    setTasksText((prev) => (prev.trim() ? `${prev.trim()}\n${lines}` : lines));
+    if (error) setError(null);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = tasksText.trim();
+    if (!trimmed) {
+      setError("Napište prosím vše, co dnes máte v plánu.");
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    setUserVerdict(null);
+    setItemChoices({});
+
+    try {
+      const response = await fetch("/api/day-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tasksText: trimmed,
+          capacity,
+        }),
+      });
+
+      const rawText = await response.text();
+      let data: Partial<DayCheckResponse> & { error?: string } = {};
+      try {
+        data = JSON.parse(rawText || "{}");
+      } catch {
+        throw new Error(
+          "Server vrátil nečekanou odpověď. Zkuste to prosím znovu."
+        );
+      }
+
+      if (!response.ok) {
+        throw new Error(
+          data?.error || "Nepodařilo se rozvrhnout denní plán. Zkuste to znovu."
+        );
+      }
+
+      const typed: DayCheckResponse = {
+        workloadLevel:
+          data.workloadLevel === "lehky" || data.workloadLevel === "pretizeny"
+            ? data.workloadLevel
+            : "primereny",
+        overallVerdict:
+          data.overallVerdict ||
+          "Rozhodnutí, co dnes stihnete, je vždy na vás.",
+        schedule: Array.isArray(data.schedule) ? data.schedule : [],
+        gentleTip: data.gentleTip || "",
+      };
+      setResult(typed);
+
+      const savedItems: SavedResourceItem[] = (typed.schedule || [])
+        .slice(0, 15)
+        .map((s) => ({
+          title: `${s.timeSlot}: ${s.task}`,
+          detail: s.advice,
+          extra:
+            s.adviceType === "zvazit_odlozeni"
+              ? "AI tip: zvážit přesun"
+              : "AI tip: nechat na dnes",
+        }));
+
+      if (savedItems.length > 0) {
+        const display = getWorkloadDisplay(typed.workloadLevel);
+        onSaveNote({
+          kind: "day-check",
+          title: display.label,
+          summary: typed.overallVerdict,
+          context: capacity,
+          items: savedItems,
+        });
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Došlo k chybě při spojení se serverem."
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const workloadDisplay = result
+    ? getWorkloadDisplay(result.workloadLevel)
+    : null;
+  const activeFeeling = USER_FEELING_OPTIONS.find((f) => f.id === userVerdict);
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+      <section
+        aria-labelledby="day-check-form-heading"
+        className="lg:col-span-5 bg-[#E7F4EE] border border-[#C7E2D6] rounded-xl p-6 sm:p-8"
+      >
+        <div className="mb-6">
+          <h2
+            id="day-check-form-heading"
+            className="text-xl font-semibold tracking-tight text-[#0E2B22]"
+          >
+            Kontrola denního plánu
+          </h2>
+          <p className="mt-1.5 text-sm text-[#355A4E] leading-relaxed">
+            Sepište vše, co dnes máte (práci, doktora, koníčky i drobnosti). AI
+            zkusí den přehledně rozvrhnout a jen vám poradí — jestli to
+            zvládnete, si pak rozhodnete sami.
+          </p>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-6">
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <label
+                htmlFor="day-plan-textarea"
+                className="text-sm font-medium text-[#12382D]"
+              >
+                Co všechno dnes máte v plánu?
+              </label>
+              <div className="flex items-center gap-2 text-xs">
+                {activeTodos.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleLoadFromTodo}
+                    className="px-2.5 py-1 rounded-md bg-[#D5ECE2] border border-[#B2D7C8] text-[#123B2E] hover:bg-[#C3E4D6] font-medium whitespace-nowrap transition-colors"
+                  >
+                    + Načíst z kalendáře ({activeTodos.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTasksText(EXAMPLE_DAY_PLAN);
+                    if (error) setError(null);
+                  }}
+                  className="px-2.5 py-1 rounded-md bg-[#D5ECE2] hover:bg-[#C3E4D6] text-[#123B2E] whitespace-nowrap transition-colors"
+                >
+                  Vložit příklad
+                </button>
+              </div>
+            </div>
+
+            <textarea
+              id="day-plan-textarea"
+              rows={8}
+              value={tasksText}
+              onChange={(e) => {
+                setTasksText(e.target.value);
+                if (error) setError(null);
+              }}
+              placeholder={
+                "Napište každou povinnost, doktora, koníček nebo úkol na nový řádek…\nnapř.\n– dodělat prezentaci na poradu\n– 14:00 zubař\n– nakoupit a uklidit\n– večer běh"
+              }
+              className="w-full rounded-lg border border-[#B5D7C9] bg-[#F5FBF8] px-3.5 py-2.5 text-sm text-[#0E2B22] placeholder:text-[#6E9285] focus:border-[#62B596] focus:outline-none focus:ring-2 focus:ring-[#62B596]/25 transition-colors leading-relaxed"
+            />
+          </div>
+
+          <div>
+            <span className="block text-sm font-medium text-[#12382D] mb-2">
+              Jakou máte dnes reálnou kapacitu?
+            </span>
+            <div
+              role="radiogroup"
+              aria-label="Denní kapacita"
+              className="space-y-2"
+            >
+              {CAPACITY_OPTIONS.map((option) => {
+                const active = capacity === option;
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => setCapacity(option)}
+                    className={`w-full min-h-[42px] px-3.5 py-2 text-left text-sm rounded-lg border transition-colors ${
+                      active
+                        ? "bg-[#A4DEC7] border-[#6EBCA0] text-[#0A2B21] font-semibold"
+                        : "bg-[#D5ECE2] border-[#B4DACB] text-[#123B2E] hover:bg-[#C3E4D6]"
+                    }`}
+                  >
+                    {option}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {error && (
+            <div
+              role="alert"
+              className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+            >
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[44px] px-6 py-2.5 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-[#0A2B21] text-sm font-semibold hover:bg-[#8ED3B8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#57AC8C] disabled:opacity-60 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+          >
+            {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+            <span>{loading ? "Rozvrhuji den…" : "Rozvrhnout den a poradit"}</span>
+          </button>
+        </form>
+      </section>
+
+      <section
+        aria-labelledby="day-check-result-heading"
+        className="lg:col-span-7 bg-[#E7F4EE] border border-[#C7E2D6] rounded-xl p-6 sm:p-8"
+      >
+        <div className="pb-5 border-b border-[#CBE3D8]">
+          <h2
+            id="day-check-result-heading"
+            className="text-xl font-semibold tracking-tight text-[#0E2B22]"
+          >
+            Návrh rozvržení dne (rozhodnutí je na vás)
+          </h2>
+          <p className="mt-1 text-xs text-[#355A4E]">
+            AI navrhne časové bloky a poradí, vy sami si řeknete, co dnes
+            zvládnete
+          </p>
+        </div>
+
+        {loading && (
+          <div className="space-y-4 pt-6 animate-pulse" aria-busy="true">
+            <div className="h-12 w-full bg-[#D5ECE2] rounded-lg" />
+            <div className="h-4 w-3/4 bg-[#C8E4D8] rounded" />
+            <div className="h-4 w-5/6 bg-[#D5ECE2] rounded" />
+            <div className="h-4 w-2/3 bg-[#D5ECE2] rounded" />
+          </div>
+        )}
+
+        {!loading && !result && (
+          <div className="py-12 text-center max-w-md mx-auto">
+            <p className="text-sm font-medium text-[#0E2B22]">
+              Nechte si den poskládat do časových bloků
+            </p>
+            <p className="mt-2 text-sm text-[#355A4E] leading-relaxed">
+              Když toho máme v hlavě moc, nevíme co dřív. AI vám položky
+              orientačně rozvrhne do dne a napíše svůj tip, ale vy sami si u
+              každé věci určíte, jestli ji dnes dáte.
+            </p>
+          </div>
+        )}
+
+        {!loading && result && workloadDisplay && (
+          <div className="pt-5 space-y-6">
+            <div
+              className={`rounded-lg border ${workloadDisplay.borderColor} ${workloadDisplay.bgColor} p-4`}
+            >
+              <div
+                className={`flex items-center gap-2 text-sm font-semibold ${workloadDisplay.textColor}`}
+              >
+                <workloadDisplay.Icon className="w-4 h-4 shrink-0" />
+                <span>{workloadDisplay.label}</span>
+              </div>
+              <p className="mt-2 text-sm text-[#0E2B22] leading-relaxed">
+                {result.overallVerdict}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-[#C1DDD1] bg-[#DCEEE6] p-4 space-y-3">
+              <p className="text-xs font-semibold text-[#0E2B22]">
+                Jak to vidíte vy? (Vaše vlastní rozhodnutí):
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {USER_FEELING_OPTIONS.map((opt) => {
+                  const active = userVerdict === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setUserVerdict(opt.id)}
+                      className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs border transition-colors ${
+                        active
+                          ? "bg-[#A4DEC7] border-[#6EBCA0] text-[#0A2B21] font-semibold"
+                          : "bg-[#E7F4EE] border-[#B4DACB] text-[#123B2E] hover:bg-[#CBE5DA]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {activeFeeling && (
+                <p className="text-xs text-[#244B3F] leading-relaxed">
+                  {activeFeeling.note}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <h3 className="text-sm font-semibold text-[#0E2B22] pb-2 border-b border-[#CBE3D8]">
+                Navržené rozvržení dne ({result.schedule.length})
+              </h3>
+              <ul className="divide-y divide-[#CBE3D8]">
+                {result.schedule.map((item, idx) => {
+                  const userChoice = itemChoices[idx];
+                  const added = isTaskInTodo(item.task);
+                  const suggestedHour = extractStartTime(item.timeSlot);
+
+                  return (
+                    <li key={`${item.task}-${idx}`} className="py-4 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-semibold text-[#155943] tabular-nums">
+                              {item.timeSlot}
+                            </span>
+                            {item.adviceType === "zvazit_odlozeni" && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-1 text-amber-800 font-medium">
+                                  <CalendarClock className="w-3.5 h-3.5" />
+                                  <span>Tip AI: zvážit jiný den</span>
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <p
+                            className={`text-sm font-medium ${
+                              userChoice === "later"
+                                ? "line-through text-[#668B7E]"
+                                : "text-[#0E2B22]"
+                            }`}
+                          >
+                            {item.task}
+                          </p>
+                          <p className="text-xs text-[#355A4E] leading-relaxed">
+                            {item.advice}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setItemChoices((prev) => ({
+                                ...prev,
+                                [idx]: "today",
+                              }))
+                            }
+                            className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] border transition-colors whitespace-nowrap ${
+                              userChoice === "today"
+                                ? "bg-[#A4DEC7] border-[#6EBCA0] text-[#0A2B21] font-semibold"
+                                : "bg-[#D5ECE2] border-[#B2D7C8] text-[#123B2E] hover:bg-[#C3E4D6]"
+                            }`}
+                          >
+                            Dnes to dám
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setItemChoices((prev) => ({
+                                ...prev,
+                                [idx]: "later",
+                              }))
+                            }
+                            className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] border transition-colors whitespace-nowrap ${
+                              userChoice === "later"
+                                ? "bg-[#A4DEC7] border-[#6EBCA0] text-[#0A2B21] font-semibold"
+                                : "bg-[#D5ECE2] border-[#B2D7C8] text-[#123B2E] hover:bg-[#C3E4D6]"
+                            }`}
+                          >
+                            Nechám na jindy
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => onContinueWithTask(item.task)}
+                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-[11px] font-medium text-[#123B2E] hover:bg-[#C3E4D6] transition-colors whitespace-nowrap"
+                          >
+                            Rozdělit
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!added) {
+                                const targetDate =
+                                  userChoice === "later"
+                                    ? getTomorrowDateString()
+                                    : getTodayDateString();
+                                onAddTodo(
+                                  item.task,
+                                  "Rozvrh dne",
+                                  undefined,
+                                  targetDate,
+                                  suggestedHour,
+                                  DEFAULT_TODO_COLOR
+                                );
+                              }
+                            }}
+                            disabled={added}
+                            className={`inline-flex items-center justify-center gap-1 min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                              added
+                                ? "bg-[#CFECE0] border-[#9CD0BC] text-[#114434] cursor-default"
+                                : "bg-[#A4DEC7] border-[#72C0A2] text-[#0A2B21] hover:bg-[#8ED3B8]"
+                            }`}
+                          >
+                            {added ? (
+                              <>
+                                <Check className="w-3 h-3" />
+                                <span>V kalendáři</span>
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="w-3 h-3" />
+                                <span>
+                                  {userChoice === "later"
+                                    ? "Uložit na zítra"
+                                    : "Do kalendáře"}
+                                </span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+
+            {result.gentleTip && (
+              <div className="pt-3 border-t border-[#CBE3D8]">
+                <p className="text-xs text-[#355A4E] leading-relaxed">
+                  <span className="font-semibold text-[#0E2B22]">
+                    Rada na závěr:
+                  </span>{" "}
+                  {result.gentleTip}
+                </p>
+              </div>
+            )}
+
+            <div className="pt-4 border-t border-[#CBE3D8] flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => onContinueWithTask()}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-[#0A2B21] text-xs font-semibold hover:bg-[#8ED3B8] transition-colors whitespace-nowrap"
+              >
+                <span>Pokračovat se zadáním dalšího úkolu</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onGoToNotes}
+                className="text-xs font-medium text-[#175B46] hover:text-[#0B2B21] underline underline-offset-2 whitespace-nowrap"
+              >
+                Zobrazit uložené podklady
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};

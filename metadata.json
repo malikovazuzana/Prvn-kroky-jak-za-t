@@ -1,0 +1,6 @@
+{
+  "name": "První krok — rozjezd odkládaných úkolů",
+  "description": "Jednoduchý experimentální prototyp v češtině pro překonání prvotního odkládání úkolů pomocí AI mikro-kroků, to-do listu a kontroly denního plánu.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

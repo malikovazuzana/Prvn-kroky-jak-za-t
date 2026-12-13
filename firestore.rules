@@ -1,0 +1,156 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'username', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'username', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.username is string
+        && data.username.size() >= 1
+        && data.username.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTodoItem(data, userId) {
+      return data.keys().hasAll(['ownerId', 'text', 'completed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'text', 'completed', 'sourceTask', 'meta', 'dueDate', 'time', 'color', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 500
+        && data.completed is bool
+        && (!('sourceTask' in data) || (data.sourceTask is string && data.sourceTask.size() <= 200))
+        && (!('meta' in data) || (data.meta is string && data.meta.size() <= 100))
+        && (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() == 10 && data.dueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && (!('time' in data) || (data.time is string && (data.time.size() == 0 || (data.time.size() == 5 && data.time.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')))))
+        && (!('color' in data) || (data.color is string && data.color.size() == 7 && data.color.matches('^#[0-9a-fA-F]{6}$')))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedResource(data, userId) {
+      return data.keys().hasAll(['ownerId', 'kind', 'title', 'summary', 'context', 'items', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'kind', 'title', 'summary', 'context', 'items', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.kind is string
+        && data.kind in ['steps', 'day-check']
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && data.summary is string
+        && data.summary.size() <= 1000
+        && data.context is string
+        && data.context.size() <= 300
+        && data.items is list
+        && data.items.size() >= 1
+        && data.items.size() <= 15
+        && data.items[0] is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /todos/{todoId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(todoId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(todoId)
+          && isValidTodoItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(todoId)
+          && isValidTodoItem(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['dueDate', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['time', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['color', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'sourceTask', 'meta', 'dueDate', 'time', 'color', 'completed', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(todoId);
+      }
+
+      match /notes/{noteId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(noteId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(noteId)
+          && isValidSavedResource(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(noteId)
+          && isValidSavedResource(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'context', 'items', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(noteId);
+      }
+    }
+  }
+}

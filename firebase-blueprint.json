@@ -1,0 +1,168 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Základní profil přihlášeného uživatele aplikace První krok.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID vlastníka účtu z Firebase Auth."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Zobrazované uživatelské jméno."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Čas vytvoření profilu."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Čas poslední úpravy profilu."
+        }
+      },
+      "required": ["ownerId", "username", "createdAt", "updatedAt"]
+    },
+    "TodoItem": {
+      "title": "TodoItem",
+      "description": "Položka v uživatelově To-do listu.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID vlastníka úkolu."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Text úkolu nebo mikro-kroku."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Zda je úkol splněn."
+        },
+        "sourceTask": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Název původního odkládaného úkolu."
+        },
+        "meta": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 100,
+          "description": "Doplňkový údaj, např. odhadovaný čas."
+        },
+        "dueDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Datum dne v kalendáři (YYYY-MM-DD)."
+        },
+        "time": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 5,
+          "description": "Volitelný čas / hodina v kalendáři (HH:MM nebo prázdné)."
+        },
+        "color": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Zvolená barva položky z palety 20 barev (hex)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Čas vytvoření položky."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Čas poslední úpravy položky."
+        }
+      },
+      "required": ["ownerId", "text", "completed", "createdAt", "updatedAt"]
+    },
+    "SavedResource": {
+      "title": "SavedResource",
+      "description": "Uložený podklad z AI (rozpad úkolu na 3 mikro-kroky nebo kontrola denního plánu).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID vlastníka podkladu."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["steps", "day-check"],
+          "description": "Typ podkladu: mikro-kroky nebo kontrola dne."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Název úkolu nebo nadpis denního plánu."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000,
+          "description": "Shrnutí nebo povzbuzení od AI."
+        },
+        "context": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Podmínky zadání (čas, energie, překážka nebo kapacita dne)."
+        },
+        "items": {
+          "type": "array",
+          "description": "Položky podkladu (maximálně 15 položek)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Čas uložení podkladu."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Čas poslední aktualizace podkladu."
+        }
+      },
+      "required": ["ownerId", "kind", "title", "summary", "context", "items", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Soukromý profil uživatele sloužící jako kořen pro jeho data."
+    },
+    "/users/{userId}/todos/{todoId}": {
+      "schema": { "$ref": "#/entities/TodoItem" },
+      "description": "Osobní To-do list přihlášeného uživatele."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/SavedResource" },
+      "description": "Uložené podklady (vygenerované mikro-kroky a vyhodnocení denního plánu)."
+    }
+  }
+}

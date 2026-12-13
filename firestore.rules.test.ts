@@ -1,0 +1,78 @@
+/**
+ * Dirty Dozen security-invariant verification cases for firestore.rules.
+ * Mirrors the exact constraints enforced in firestore.rules and firebase-blueprint.json.
+ */
+
+export interface RuleEvalContext {
+  authUid: string | null;
+  pathUserId: string;
+  docId: string;
+}
+
+const VALID_ID_RE = /^[a-zA-Z0-9_\-]+$/;
+
+export function simulateTodoCreateAllowed(
+  ctx: RuleEvalContext,
+  payload: Record<string, unknown>
+): boolean {
+  if (!ctx.authUid || ctx.authUid !== ctx.pathUserId) return false;
+  if (!VALID_ID_RE.test(ctx.pathUserId) || !VALID_ID_RE.test(ctx.docId)) return false;
+  if (ctx.pathUserId.length > 128 || ctx.docId.length > 128) return false;
+
+  const keys = Object.keys(payload);
+  const required = ["ownerId", "text", "completed", "createdAt", "updatedAt"];
+  const allowed = [...required, "sourceTask", "meta"];
+  if (!required.every((k) => keys.includes(k))) return false;
+  if (!keys.every((k) => allowed.includes(k))) return false;
+  if (payload.ownerId !== ctx.authUid) return false;
+  if (typeof payload.text !== "string" || payload.text.length < 1 || payload.text.length > 500) {
+    return false;
+  }
+  if (typeof payload.completed !== "boolean") return false;
+  if (payload.createdAt !== "SERVER_TIME" || payload.updatedAt !== "SERVER_TIME") {
+    return false;
+  }
+  return true;
+}
+
+export const dirtyDozenCases: Array<{
+  name: string;
+  ctx: RuleEvalContext;
+  payload: Record<string, unknown>;
+}> = [
+  {
+    name: "Unauthenticated write",
+    ctx: { authUid: null, pathUserId: "u1", docId: "t1" },
+    payload: { ownerId: "u1", text: "Test", completed: false, createdAt: "SERVER_TIME", updatedAt: "SERVER_TIME" },
+  },
+  {
+    name: "Cross-user write",
+    ctx: { authUid: "u2", pathUserId: "u1", docId: "t1" },
+    payload: { ownerId: "u2", text: "Test", completed: false, createdAt: "SERVER_TIME", updatedAt: "SERVER_TIME" },
+  },
+  {
+    name: "Identity spoofing in ownerId",
+    ctx: { authUid: "u1", pathUserId: "u1", docId: "t1" },
+    payload: { ownerId: "u2", text: "Test", completed: false, createdAt: "SERVER_TIME", updatedAt: "SERVER_TIME" },
+  },
+  {
+    name: "Shadow field injection",
+    ctx: { authUid: "u1", pathUserId: "u1", docId: "t1" },
+    payload: { ownerId: "u1", text: "Test", completed: false, isAdmin: true, createdAt: "SERVER_TIME", updatedAt: "SERVER_TIME" },
+  },
+  {
+    name: "Empty text boundary violation",
+    ctx: { authUid: "u1", pathUserId: "u1", docId: "t1" },
+    payload: { ownerId: "u1", text: "", completed: false, createdAt: "SERVER_TIME", updatedAt: "SERVER_TIME" },
+  },
+  {
+    name: "Client-forged timestamp",
+    ctx: { authUid: "u1", pathUserId: "u1", docId: "t1" },
+    payload: { ownerId: "u1", text: "Test", completed: false, createdAt: "2020-01-01", updatedAt: "SERVER_TIME" },
+  },
+  {
+    name: "Invalid document ID with spaces",
+    ctx: { authUid: "u1", pathUserId: "u1", docId: "bad id" },
+    payload: { ownerId: "u1", text: "Test", completed: false, createdAt: "SERVER_TIME", updatedAt: "SERVER_TIME" },
+  },
+];

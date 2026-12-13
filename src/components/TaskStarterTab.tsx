@@ -1,0 +1,711 @@
+import React, { useEffect, useRef, useState } from "react";
+import { ArrowRight, Check, Loader2, Plus, RotateCcw } from "lucide-react";
+import {
+  type AvailableTime,
+  type EnergyLevel,
+  type MicroStep,
+  type SavedResourceItem,
+  type StepsResponse,
+  type TodoItem,
+  getTodayDateString,
+} from "../types";
+
+interface TaskStarterTabProps {
+  todos: TodoItem[];
+  prefillTask: string | null;
+  onClearPrefill: () => void;
+  onAddTodo: (
+    text: string,
+    sourceTask?: string,
+    meta?: string,
+    dueDate?: string
+  ) => void;
+  onSaveNote: (note: {
+    kind: "steps" | "day-check";
+    title: string;
+    summary: string;
+    context: string;
+    items: SavedResourceItem[];
+  }) => void;
+  onGoToTodo: () => void;
+  onGoToNotes: () => void;
+}
+
+const TIME_OPTIONS: AvailableTime[] = [
+  "10 min",
+  "20 min",
+  "45 min",
+  "1 hodina",
+];
+
+const ENERGY_OPTIONS: { value: EnergyLevel; label: string }[] = [
+  { value: "nízká", label: "Nízká" },
+  { value: "střední", label: "Střední" },
+  { value: "vysoká", label: "Vysoká" },
+];
+
+const OBSTACLE_OPTIONS = [
+  "Přijde mi to složité, nevím jak začít",
+  "Chybí mi zdroje / osnova, nevím jak na to",
+  "Bojím se, že to nebude dobré",
+  "Jsem unavený/á",
+];
+
+const EXAMPLE_TASKS = [
+  "Seminární práce",
+  "Úkol do školy",
+  "Prezentace do práce",
+  "Odpovězení na hromadu e-mailů",
+];
+
+function formatCustomDuration(hhmm: string): string {
+  const match = /^([0-9]{1,2}):([0-9]{2})$/.exec(hhmm.trim());
+  if (!match) return "30 min";
+  const hours = Number(match[1]);
+  const mins = Number(match[2]);
+  if (hours === 0 && mins === 0) return "20 min";
+
+  const parts: string[] = [];
+  if (hours > 0) {
+    if (hours === 1) parts.push("1 hodina");
+    else if (hours >= 2 && hours <= 4) parts.push(`${hours} hodiny`);
+    else parts.push(`${hours} hodin`);
+  }
+  if (mins > 0) {
+    parts.push(`${mins} min`);
+  }
+  return parts.join(" ");
+}
+
+export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
+  todos,
+  prefillTask,
+  onClearPrefill,
+  onAddTodo,
+  onSaveNote,
+  onGoToTodo,
+  onGoToNotes,
+}) => {
+  const [task, setTask] = useState("");
+  const [availableTime, setAvailableTime] = useState<AvailableTime>("20 min");
+  const [isCustomTime, setIsCustomTime] = useState(false);
+  const [customTime, setCustomTime] = useState("00:30");
+  const [energy, setEnergy] = useState<EnergyLevel>("střední");
+  const [selectedObstacle, setSelectedObstacle] = useState<string>(
+    OBSTACLE_OPTIONS[0]
+  );
+  const [isCustomObstacle, setIsCustomObstacle] = useState(false);
+  const [customObstacle, setCustomObstacle] = useState("");
+  const [targetDate, setTargetDate] = useState<string>(getTodayDateString);
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<StepsResponse | null>(null);
+  const [lastTaskLabel, setLastTaskLabel] = useState<string>("");
+  const [lastTimeLabel, setLastTimeLabel] = useState<string>("");
+  const [lastEnergyLabel, setLastEnergyLabel] = useState<string>("");
+  const [stepRound, setStepRound] = useState(1);
+
+  const taskInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (prefillTask) {
+      setTask(prefillTask);
+      setResult(null);
+      setError(null);
+      setStepRound(1);
+      onClearPrefill();
+      setTimeout(() => {
+        taskInputRef.current?.focus();
+      }, 40);
+    }
+  }, [prefillTask, onClearPrefill]);
+
+  const effectiveTime = isCustomTime
+    ? formatCustomDuration(customTime)
+    : availableTime;
+
+  const effectiveObstacle = isCustomObstacle
+    ? customObstacle.trim() || "Nechce se mi začít"
+    : selectedObstacle;
+
+  const isStepInTodo = (stepTitle: string) => {
+    const normalized = stepTitle.trim().toLowerCase();
+    return todos.some((item) => item.text.trim().toLowerCase() === normalized);
+  };
+
+  const requestSteps = async (previousSteps?: string[]) => {
+    const trimmedTask = task.trim();
+    if (!trimmedTask) {
+      setError("Napište prosím nejprve úkol, který odkládáte.");
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const response = await fetch("/api/steps", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          task: trimmedTask,
+          availableTime: effectiveTime,
+          energy,
+          obstacle: effectiveObstacle,
+          previousSteps,
+        }),
+      });
+
+      const rawText = await response.text();
+      let data: Partial<StepsResponse> & { error?: string } = {};
+      try {
+        data = JSON.parse(rawText || "{}");
+      } catch {
+        throw new Error(
+          "Server vrátil nečekanou odpověď. Zkuste to prosím znovu."
+        );
+      }
+
+      if (!response.ok) {
+        throw new Error(
+          data?.error || "Nepodařilo se navrhnout kroky. Zkuste to znovu."
+        );
+      }
+
+      const typed: StepsResponse = {
+        encouragement:
+          data.encouragement || "Stačí udělat jen ten první malý pohyb.",
+        steps: Array.isArray(data.steps) ? data.steps : [],
+      };
+      setResult(typed);
+      setLastTaskLabel(trimmedTask);
+      setLastTimeLabel(effectiveTime);
+      setLastEnergyLabel(energy);
+      const nextRound =
+        previousSteps && previousSteps.length > 0 ? stepRound + 1 : 1;
+      setStepRound(nextRound);
+
+      if (typed.steps && typed.steps.length > 0) {
+        onSaveNote({
+          kind: "steps",
+          title:
+            nextRound > 1
+              ? `${trimmedTask} (část ${nextRound})`
+              : trimmedTask,
+          summary: typed.encouragement,
+          context: `${effectiveTime} · ${energy} energie · ${effectiveObstacle}`,
+          items: typed.steps.map((s) => ({
+            title: s.title,
+            detail: s.detail,
+            extra: s.estimatedMinutes,
+          })),
+        });
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Došlo k chybě při spojení se serverem."
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void requestSteps();
+  };
+
+  const handleGenerateFollowUp = () => {
+    if (!result) return;
+    const prev = result.steps.map((s) => s.title);
+    void requestSteps(prev);
+  };
+
+  const handleContinueNextTask = () => {
+    setTask("");
+    setResult(null);
+    setError(null);
+    setLastTaskLabel("");
+    setStepRound(1);
+    setTimeout(() => {
+      taskInputRef.current?.focus();
+    }, 30);
+  };
+
+  const handleAddStep = (step: MicroStep) => {
+    if (isStepInTodo(step.title)) return;
+    onAddTodo(
+      step.title,
+      lastTaskLabel || task.trim(),
+      step.estimatedMinutes,
+      targetDate
+    );
+  };
+
+  const handleAddAll = () => {
+    if (!result) return;
+    for (const step of result.steps) {
+      if (!isStepInTodo(step.title)) {
+        onAddTodo(
+          step.title,
+          lastTaskLabel || task.trim(),
+          step.estimatedMinutes,
+          targetDate
+        );
+      }
+    }
+  };
+
+  const allAdded =
+    result !== null &&
+    result.steps.length > 0 &&
+    result.steps.every((s) => isStepInTodo(s.title));
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+      <section
+        aria-labelledby="starter-form-heading"
+        className="lg:col-span-6 bg-[#E7F4EE] border border-[#C7E2D6] rounded-xl p-6 sm:p-8"
+      >
+        <div className="mb-6">
+          <h2
+            id="starter-form-heading"
+            className="text-xl font-semibold tracking-tight text-[#0E2B22]"
+          >
+            Začátek odkládaného úkolu
+          </h2>
+          <p className="mt-1.5 text-sm text-[#355A4E] leading-relaxed">
+            Popište, co odkládáte a jak na tom teď jste. AI navrhne přesně 3
+            drobné kroky, které zvládnete spustit bez velkého přemáhání.
+          </p>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-6">
+          <div>
+            <label
+              htmlFor="procrastinated-task"
+              className="block text-sm font-medium text-[#12382D] mb-2"
+            >
+              Jaký úkol teď odkládáte? (do práce, do školy i doma)
+            </label>
+            <textarea
+              ref={taskInputRef}
+              id="procrastinated-task"
+              rows={3}
+              value={task}
+              onChange={(e) => {
+                setTask(e.target.value);
+                if (error) setError(null);
+              }}
+              placeholder="Popište konkrétně úkol, např. seminární práce, úkol do školy, prezentace do práce, odpovězení na hromadu e-mailů…"
+              className="w-full rounded-lg border border-[#B5D7C9] bg-[#F5FBF8] px-3.5 py-2.5 text-sm text-[#0E2B22] placeholder:text-[#6E9285] focus:border-[#62B596] focus:outline-none focus:ring-2 focus:ring-[#62B596]/25 transition-colors resize-none"
+            />
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs text-[#3C6457]">
+              <span className="mr-1">Příklady:</span>
+              {EXAMPLE_TASKS.map((example) => (
+                <button
+                  key={example}
+                  type="button"
+                  onClick={() => {
+                    setTask(example);
+                    if (error) setError(null);
+                  }}
+                  className="px-2.5 py-1 rounded-md bg-[#D5ECE2] hover:bg-[#C3E4D6] text-[#113D30] transition-colors text-left"
+                >
+                  {example}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+            <div>
+              <span className="block text-sm font-medium text-[#12382D] mb-2">
+                Dostupný čas
+              </span>
+              <div
+                role="radiogroup"
+                aria-label="Dostupný čas"
+                className="grid grid-cols-2 gap-2"
+              >
+                {TIME_OPTIONS.map((option) => {
+                  const active = !isCustomTime && availableTime === option;
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => {
+                        setIsCustomTime(false);
+                        setAvailableTime(option);
+                      }}
+                      className={`min-h-[42px] px-3 py-2 text-sm font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                        active
+                          ? "bg-[#A4DEC7] border-[#6EBCA0] text-[#0A2B21] font-semibold"
+                          : "bg-[#D5ECE2] border-[#B4DACB] text-[#123B2E] hover:bg-[#C3E4D6]"
+                      }`}
+                    >
+                      {option}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isCustomTime}
+                  onClick={() => setIsCustomTime(true)}
+                  className={`col-span-2 min-h-[38px] px-3 py-1.5 text-sm font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                    isCustomTime
+                      ? "bg-[#A4DEC7] border-[#6EBCA0] text-[#0A2B21] font-semibold"
+                      : "bg-[#D5ECE2] border-[#B4DACB] text-[#123B2E] hover:bg-[#C3E4D6]"
+                  }`}
+                >
+                  Jiné
+                </button>
+              </div>
+              {isCustomTime && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-2.5">
+                  <label
+                    htmlFor="custom-duration-time"
+                    className="text-xs font-medium text-[#184134] whitespace-nowrap"
+                  >
+                    Čas (hod:min):
+                  </label>
+                  <input
+                    id="custom-duration-time"
+                    type="time"
+                    value={customTime}
+                    onChange={(e) =>
+                      setCustomTime(e.target.value || "00:30")
+                    }
+                    className="min-h-[38px] rounded-lg border border-[#B5D7C9] bg-[#F5FBF8] px-3 py-1.5 text-sm text-[#0E2B22] tabular-nums focus:border-[#62B596] focus:outline-none focus:ring-2 focus:ring-[#62B596]/25"
+                  />
+                  <span className="text-xs font-medium text-[#2A6350] tabular-nums">
+                    ({formatCustomDuration(customTime)})
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <span className="block text-sm font-medium text-[#12382D] mb-2">
+                Aktuální energie
+              </span>
+              <div
+                role="radiogroup"
+                aria-label="Aktuální energie"
+                className="grid grid-cols-3 gap-2"
+              >
+                {ENERGY_OPTIONS.map((option) => {
+                  const active = energy === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => setEnergy(option.value)}
+                      className={`min-h-[42px] px-2.5 py-2 text-sm font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                        active
+                          ? "bg-[#A4DEC7] border-[#6EBCA0] text-[#0A2B21] font-semibold"
+                          : "bg-[#D5ECE2] border-[#B4DACB] text-[#123B2E] hover:bg-[#C3E4D6]"
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <span className="block text-sm font-medium text-[#12382D] mb-2">
+              Proč se do úkolu nechce?
+            </span>
+            <div
+              role="radiogroup"
+              aria-label="Důvod odkládání"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+            >
+              {OBSTACLE_OPTIONS.map((option) => {
+                const active = !isCustomObstacle && selectedObstacle === option;
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => {
+                      setIsCustomObstacle(false);
+                      setSelectedObstacle(option);
+                    }}
+                    className={`min-h-[44px] px-3.5 py-2.5 text-left text-sm rounded-lg border transition-colors ${
+                      active
+                        ? "bg-[#A4DEC7] border-[#6EBCA0] text-[#0A2B21] font-semibold"
+                        : "bg-[#D5ECE2] border-[#B4DACB] text-[#123B2E] hover:bg-[#C3E4D6]"
+                    }`}
+                  >
+                    {option}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-2.5">
+              <button
+                type="button"
+                onClick={() => setIsCustomObstacle((prev) => !prev)}
+                className="inline-flex items-center px-3 py-1.5 rounded-lg bg-[#D5ECE2] border border-[#B4DACB] hover:bg-[#C3E4D6] text-xs font-medium text-[#123B2E] transition-colors"
+              >
+                {isCustomObstacle
+                  ? "Skrýt vlastní důvod"
+                  : "+ Napsat jiný vlastní důvod"}
+              </button>
+
+              {isCustomObstacle && (
+                <input
+                  type="text"
+                  value={customObstacle}
+                  onChange={(e) => setCustomObstacle(e.target.value)}
+                  placeholder="Napište vlastní důvod, proč se do toho nechce…"
+                  className="mt-2 w-full rounded-lg border border-[#B5D7C9] bg-[#F5FBF8] px-3.5 py-2 text-sm text-[#0E2B22] placeholder:text-[#6E9285] focus:border-[#62B596] focus:outline-none focus:ring-2 focus:ring-[#62B596]/25"
+                />
+              )}
+            </div>
+          </div>
+
+          {error && (
+            <div
+              role="alert"
+              className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+            >
+              {error}
+            </div>
+          )}
+
+          <div className="pt-1 flex flex-wrap items-center gap-3">
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[44px] px-6 py-2.5 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-[#0A2B21] text-sm font-semibold hover:bg-[#8ED3B8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#57AC8C] disabled:opacity-60 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+            >
+              {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>
+                {loading ? "Navrhuji první kroky…" : "Navrhnout první kroky"}
+              </span>
+            </button>
+
+            {(task.trim() || result) && (
+              <button
+                type="button"
+                onClick={handleContinueNextTask}
+                disabled={loading}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2.5 rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-[#123B2E] text-sm font-medium hover:bg-[#C3E4D6] transition-colors whitespace-nowrap"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Zadat nový úkol</span>
+              </button>
+            )}
+          </div>
+        </form>
+      </section>
+
+      <section
+        aria-labelledby="steps-output-heading"
+        className="lg:col-span-6 bg-[#E7F4EE] border border-[#C7E2D6] rounded-xl p-6 sm:p-8"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-[#CBE3D8]">
+          <div>
+            <h2
+              id="steps-output-heading"
+              className="text-xl font-semibold tracking-tight text-[#0E2B22]"
+            >
+              Navržené první kroky
+            </h2>
+            <p className="mt-1 text-xs text-[#355A4E]">
+              {result
+                ? `${lastTaskLabel} · ${lastTimeLabel || effectiveTime} · ${
+                    lastEnergyLabel || energy
+                  } energie`
+                : "Přesně 3 malé konkrétní kroky k vašemu zadání"}
+            </p>
+          </div>
+
+          {result && (
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#264D40]">
+                <span>Na den:</span>
+                <input
+                  type="date"
+                  value={targetDate}
+                  onChange={(e) =>
+                    setTargetDate(e.target.value || getTodayDateString())
+                  }
+                  className="min-h-[36px] rounded-lg border border-[#B2D7C8] bg-[#F5FBF8] px-2.5 py-1 text-xs text-[#0E2B22] focus:border-[#62B596] focus:outline-none"
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={handleAddAll}
+                disabled={allAdded}
+                className={`inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  allAdded
+                    ? "bg-[#CFECE0] border-[#9CD0BC] text-[#114434] cursor-default"
+                    : "bg-[#A4DEC7] border-[#72C0A2] text-[#0A2B21] hover:bg-[#8ED3B8]"
+                }`}
+              >
+                {allAdded ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Vše přidáno</span>
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Přidat všechny 3</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {loading && (
+          <div className="divide-y divide-[#CBE3D8] pt-2" aria-busy="true">
+            {[1, 2, 3].map((idx) => (
+              <div key={idx} className="py-5 space-y-2.5 animate-pulse">
+                <div className="h-4 w-2/3 bg-[#C8E4D8] rounded" />
+                <div className="h-3.5 w-full bg-[#D8EEE5] rounded" />
+                <div className="h-3.5 w-4/5 bg-[#D8EEE5] rounded" />
+              </div>
+            ))}
+          </div>
+        )}
+
+        {!loading && !result && (
+          <div className="py-12 text-center max-w-sm mx-auto">
+            <p className="text-sm font-medium text-[#0E2B22]">
+              Zatím tu žádné kroky nejsou
+            </p>
+            <p className="mt-2 text-sm text-[#355A4E] leading-relaxed">
+              Popište vlevo konkrétní pracovní nebo osobní úkol, vyberte čas,
+              energii a překážku a klikněte na{" "}
+              <span className="font-semibold text-[#12382D]">
+                Navrhnout první kroky
+              </span>
+              .
+            </p>
+          </div>
+        )}
+
+        {!loading && result && (
+          <div className="pt-4">
+            <p className="text-sm text-[#244B3F] leading-relaxed pb-4 border-b border-[#D2E8DF]">
+              {result.encouragement}
+            </p>
+
+            <ol className="divide-y divide-[#CBE3D8]">
+              {result.steps.map((step, index) => {
+                const added = isStepInTodo(step.title);
+                const numberLabel = String(index + 1).padStart(2, "0");
+                return (
+                  <li key={`${step.title}-${index}`} className="py-5">
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-baseline gap-2.5">
+                          <span className="text-xs font-semibold text-[#1A634C] tabular-nums shrink-0">
+                            {numberLabel}.
+                          </span>
+                          <h3 className="text-base font-semibold text-[#0E2B22] leading-snug">
+                            {step.title}
+                          </h3>
+                        </div>
+                        <p className="text-sm text-[#2D5246] leading-relaxed pl-6">
+                          {step.detail}
+                        </p>
+                        <p className="text-xs text-[#477063] pl-6 tabular-nums">
+                          Odhadovaný čas: {step.estimatedMinutes}
+                        </p>
+                      </div>
+
+                      <div className="pl-6 sm:pl-0 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleAddStep(step)}
+                          disabled={added}
+                          className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                            added
+                              ? "bg-[#CFECE0] border-[#9CD0BC] text-[#114434] cursor-default"
+                              : "bg-[#A4DEC7] border-[#72C0A2] text-[#0A2B21] hover:bg-[#8ED3B8]"
+                          }`}
+                        >
+                          {added ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Přidáno do To-do</span>
+                            </>
+                          ) : (
+                            <>
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Přidat do To-do listu</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+
+            <div className="pt-5 border-t border-[#CBE3D8] space-y-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleContinueNextTask}
+                  className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-[#0A2B21] text-xs font-semibold hover:bg-[#8ED3B8] transition-colors whitespace-nowrap"
+                >
+                  <span>Pokračovat se zadáním dalšího úkolu</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleGenerateFollowUp}
+                  disabled={loading}
+                  className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-[#123B2E] text-xs font-medium hover:bg-[#C3E4D6] transition-colors whitespace-nowrap"
+                >
+                  <span>Další 3 navazující kroky k tomuto úkolu</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={onGoToNotes}
+                  className="text-xs font-medium text-[#175B46] hover:text-[#0B2B21] underline underline-offset-2 whitespace-nowrap"
+                >
+                  Zobrazit uložené podklady
+                </button>
+                <button
+                  type="button"
+                  onClick={onGoToTodo}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#175B46] hover:text-[#0B2B21] whitespace-nowrap"
+                >
+                  <span>Otevřít To-do kalendář</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};
