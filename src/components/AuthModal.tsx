@@ -15,7 +15,7 @@ function mapAuthError(error: unknown): string {
 
   switch (code) {
     case "auth/unauthorized-domain":
-      return `Doména (${host}) není povolena pro přihlášení.`;
+      return `Doména (${host}) ještě není povolena pro přihlášení přes Google — přidejte ji prosím v nastavení Firebase (Authentication > Settings > Authorized domains).`;
     case "auth/popup-blocked":
       return "Prohlížeč zablokoval přihlašovací okno Google. Povolte prosím vyskakovací okna pro tuto stránku a zkuste to znovu.";
     case "auth/cancelled-popup-request":
