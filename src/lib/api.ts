@@ -3,10 +3,18 @@ export async function postApiJson<T>(
   payload: unknown,
   fallbackErrorMessage: string
 ): Promise<T> {
+  const targetUrl =
+    typeof window !== "undefined" && url.startsWith("/")
+      ? new URL(url, window.location.origin).toString()
+      : url;
+
   const attempt = async (): Promise<Response> => {
-    return fetch(url, {
+    return fetch(targetUrl, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
       credentials: "same-origin",
       body: JSON.stringify(payload),
     });
@@ -49,17 +57,29 @@ export async function postApiJson<T>(
     if (parsed && typeof parsed.error === "string" && parsed.error.trim()) {
       throw new Error(parsed.error.trim());
     }
+    console.error("[API unexpected error]", {
+      targetUrl,
+      responseUrl: response.url,
+      status: response.status,
+      contentType: response.headers.get("content-type"),
+      bodyPreview: trimmedRaw.slice(0, 200),
+    });
     if (response.status === 401 || response.status === 403) {
       throw new Error(
         "Přístup k serveru vypršel nebo není autorizovaný. Obnovte prosím stránku."
       );
     }
-    throw new Error(
-      `${fallbackErrorMessage} (HTTP ${response.status})`
-    );
+    throw new Error(`${fallbackErrorMessage} (HTTP ${response.status})`);
   }
 
   if (parsed === null) {
+    console.error("[API non-JSON 2xx response]", {
+      targetUrl,
+      responseUrl: response.url,
+      status: response.status,
+      contentType: response.headers.get("content-type"),
+      bodyPreview: trimmedRaw.slice(0, 200),
+    });
     if (
       trimmedRaw.startsWith("<!DOCTYPE") ||
       trimmedRaw.startsWith("<html") ||

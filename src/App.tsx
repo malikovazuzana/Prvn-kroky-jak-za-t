@@ -177,7 +177,8 @@ export default function App() {
         const cleanText = item.text.trim().slice(0, 500);
         if (!cleanText) continue;
         const safeId =
-          item.id.replace(/[^a-zA-Z0-9_-]/g, "") || makeDocId("todo");
+          item.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100) ||
+          makeDocId("todo");
         const ref = doc(db, "users", uid, "todos", safeId);
         const payload: Record<string, unknown> = {
           ownerId: uid,
@@ -200,7 +201,8 @@ export default function App() {
 
       for (const note of guestNotes.slice(0, 15)) {
         const safeId =
-          note.id.replace(/[^a-zA-Z0-9_-]/g, "") || makeDocId("note");
+          note.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100) ||
+          makeDocId("note");
         const ref = doc(db, "users", uid, "notes", safeId);
         const safeItems = note.items
           .slice(0, 15)

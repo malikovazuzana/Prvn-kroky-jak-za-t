@@ -80,6 +80,14 @@ function mapGeminiError(error: unknown): { status: number; message: string } {
     };
   }
 
+  if (status === 504 || rawMessage.includes("TIMEOUT") || rawMessage.includes("DEADLINE_EXCEEDED")) {
+    return {
+      status: 504,
+      message:
+        "AI odpověď trvala příliš dlouho. Zkuste to prosím znovu.",
+    };
+  }
+
   return {
     status: status >= 400 && status < 600 ? status : 500,
     message: "Nepodařilo se získat odpověď od AI. Zkuste to prosím znovu.",
@@ -96,7 +104,11 @@ function safeParseJson<T>(rawText: string | undefined): T {
 }
 
 function isTransientOrTimeoutError(error: unknown): boolean {
-  if (error instanceof Error && error.message === "PRIMARY_MODEL_TIMEOUT") {
+  if (
+    error instanceof Error &&
+    (error.message === "PRIMARY_MODEL_TIMEOUT" ||
+      error.message === "FALLBACK_MODEL_TIMEOUT")
+  ) {
     return true;
   }
   const errObj = error as { status?: number; message?: string };
@@ -110,8 +122,28 @@ function isTransientOrTimeoutError(error: unknown): boolean {
     status === 504 ||
     msg.includes("UNAVAILABLE") ||
     msg.includes("RESOURCE_EXHAUSTED") ||
+    msg.includes("DEADLINE_EXCEEDED") ||
     msg.includes("high demand")
   );
+}
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutCode = "PRIMARY_MODEL_TIMEOUT"
+): Promise<T> {
+  promise.catch(() => {});
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timerId = setTimeout(() => reject(new Error(timeoutCode)), timeoutMs);
+    });
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timerId !== undefined) {
+      clearTimeout(timerId);
+    }
+  }
 }
 
 async function withTransientRetry<T>(fn: () => Promise<T>): Promise<T> {
@@ -160,36 +192,38 @@ async function generateStructuredJson(
 
   if (preferFastModel) {
     try {
-      return await callModel(FAST_MODEL_NAME, fastThinkingLevel);
+      return await withTimeout(
+        callModel(FAST_MODEL_NAME, fastThinkingLevel),
+        8500,
+        "PRIMARY_MODEL_TIMEOUT"
+      );
     } catch (error) {
       if (!isTransientOrTimeoutError(error)) {
         throw error;
       }
-      return await callModel(MODEL_NAME, ThinkingLevel.LOW);
+      return await withTimeout(
+        callModel(MODEL_NAME, ThinkingLevel.LOW),
+        12000,
+        "FALLBACK_MODEL_TIMEOUT"
+      );
     }
   }
 
-  let timerId: ReturnType<typeof setTimeout> | undefined;
-  const primaryPromise = callModel(MODEL_NAME, ThinkingLevel.LOW);
-  primaryPromise.catch(() => {});
-
   try {
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timerId = setTimeout(
-        () => reject(new Error("PRIMARY_MODEL_TIMEOUT")),
-        primaryTimeoutMs
-      );
-    });
-    return await Promise.race([primaryPromise, timeoutPromise]);
+    return await withTimeout(
+      callModel(MODEL_NAME, ThinkingLevel.LOW),
+      primaryTimeoutMs,
+      "PRIMARY_MODEL_TIMEOUT"
+    );
   } catch (error) {
     if (!isTransientOrTimeoutError(error)) {
       throw error;
     }
-    return await callModel(FAST_MODEL_NAME, fastThinkingLevel);
-  } finally {
-    if (timerId !== undefined) {
-      clearTimeout(timerId);
-    }
+    return await withTimeout(
+      callModel(FAST_MODEL_NAME, fastThinkingLevel),
+      9500,
+      "FALLBACK_MODEL_TIMEOUT"
+    );
   }
 }
 
@@ -240,7 +274,25 @@ const ALLOWED_AUDIO_MIME_TYPES = new Set([
 async function startServer(): Promise<void> {
   const app = express();
   app.set("trust proxy", 1);
-  app.use(express.json({ limit: "15mb" }));
+  app.use(
+    express.json({
+      limit: "15mb",
+      type: ["application/json", "text/plain", "application/*+json"],
+    })
+  );
+  app.use((req, res, next) => {
+    if (req.path.startsWith("/api/")) {
+      const startedAt = Date.now();
+      res.on("finish", () => {
+        console.log(
+          `[API] ${req.method} ${req.originalUrl} -> ${res.statusCode} (${
+            Date.now() - startedAt
+          }ms)`
+        );
+      });
+    }
+    next();
+  });
   app.use(
     (
       err: unknown,
@@ -270,6 +322,10 @@ async function startServer(): Promise<void> {
       next(err);
     }
   );
+
+  app.options("/api/*", (_req, res) => {
+    res.sendStatus(204);
+  });
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true });
@@ -608,22 +664,26 @@ async function startServer(): Promise<void> {
     try {
       const ai = getBetaClient();
       const response = await withTransientRetry(() =>
-        ai.models.generateContent({
-          model: "gemini-3.5-transcribe",
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType,
-                  data: rawBase64,
+        withTimeout(
+          ai.models.generateContent({
+            model: "gemini-3.5-transcribe",
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType,
+                    data: rawBase64,
+                  },
                 },
-              },
-              {
-                text: "Přepiš tuto českou řeč přesně do textu s interpunkcí. Vrať jen samotný přepis.",
-              },
-            ],
-          },
-        })
+                {
+                  text: "Přepiš tuto českou řeč přesně do textu s interpunkcí. Vrať jen samotný přepis.",
+                },
+              ],
+            },
+          }),
+          15000,
+          "PRIMARY_MODEL_TIMEOUT"
+        )
       );
 
       const text = (response.text ?? "").trim();
@@ -649,31 +709,35 @@ async function startServer(): Promise<void> {
     try {
       const ttsAi = getBetaClient();
       const response = await withTransientRetry(() =>
-        ttsAi.models.generateContent({
-          model: "gemini-3.8-flash-lite-tts",
-          contents: [
-            {
-              role: "user",
-              parts: [
-                {
-                  text: safeText,
-                  speechMetadata: {
-                    style:
-                      "Svižný, spisovný, zdvořilý a dobře srozumitelný český hlas v rychlejším konverzačním tempu.",
+        withTimeout(
+          ttsAi.models.generateContent({
+            model: "gemini-3.8-flash-lite-tts",
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  {
+                    text: safeText,
+                    speechMetadata: {
+                      style:
+                        "Svižný, spisovný, zdvořilý a dobře srozumitelný český hlas v rychlejším konverzačním tempu.",
+                    },
                   },
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ["AUDIO"],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName: "Kore" },
                 },
-              ],
-            },
-          ],
-          config: {
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: "Kore" },
               },
             },
-          },
-        })
+          }),
+          12000,
+          "PRIMARY_MODEL_TIMEOUT"
+        )
       );
 
       const base64Audio =
