@@ -116,7 +116,10 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
   const audioChunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const ttsRequestIdRef = useRef(0);
+  const sessionIdRef = useRef(0);
+  const discardRecordingRef = useRef(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const stopAudioPlayback = () => {
@@ -126,6 +129,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
       activeAudioRef.current.src = "";
       activeAudioRef.current = null;
     }
+    activeUtteranceRef.current = null;
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
@@ -133,16 +137,17 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     setLoadingTtsIndex(null);
   };
 
-  const stopMediaRecording = (forceStopTracks = false) => {
+  const stopMediaRecording = (discard = false) => {
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
+    discardRecordingRef.current = discard;
     const recorder = mediaRecorderRef.current;
     mediaRecorderRef.current = null;
     if (recorder && recorder.state !== "inactive") {
       recorder.stop();
-    } else if (forceStopTracks && mediaStreamRef.current) {
+    } else if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((track) => track.stop());
       mediaStreamRef.current = null;
     }
@@ -152,7 +157,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
 
   useEffect(() => {
     if (recordingTarget !== null && recordingSeconds >= 90) {
-      stopMediaRecording();
+      stopMediaRecording(false);
     }
   }, [recordingTarget, recordingSeconds]);
 
@@ -161,6 +166,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
       window.speechSynthesis.getVoices();
     }
     return () => {
+      sessionIdRef.current += 1;
       stopMediaRecording(true);
       stopAudioPlayback();
     };
@@ -189,8 +195,19 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
       if (czVoice) {
         utterance.voice = czVoice;
       }
-      utterance.onend = () => setSpeakingIndex(null);
-      utterance.onerror = () => setSpeakingIndex(null);
+      activeUtteranceRef.current = utterance;
+      utterance.onend = () => {
+        if (activeUtteranceRef.current === utterance) {
+          activeUtteranceRef.current = null;
+        }
+        setSpeakingIndex(null);
+      };
+      utterance.onerror = () => {
+        if (activeUtteranceRef.current === utterance) {
+          activeUtteranceRef.current = null;
+        }
+        setSpeakingIndex(null);
+      };
       setSpeakingIndex(msgIndex);
       window.speechSynthesis.speak(utterance);
     } catch {
@@ -204,7 +221,11 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     setLoadingTtsIndex(msgIndex);
 
     try {
-      const response = await fetch("/api/tts", {
+      const ttsUrl =
+        typeof window !== "undefined"
+          ? new URL("/api/tts", window.location.origin).toString()
+          : "/api/tts";
+      const response = await fetch(ttsUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "same-origin",
@@ -285,7 +306,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
       })),
       ...summaryData.ignoreFirst15Min.map((ignored) => ({
         title: `Na 15 min vynechat: ${ignored}`,
-        detail: "Doporučeno teď neřešit, abyste se snadněji rozjel/a.",
+        detail: "Doporučeno teď neřešit, abyste snadněji pokročili.",
         extra: "Raději na jiný den",
       })),
     ];
@@ -307,6 +328,10 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     speakReply = false
   ) => {
     const trimmedStructure = taskStructure.trim();
+    const requestSessionId = sessionIdRef.current;
+    const deliveredSteps = nextMessages.flatMap((m) =>
+      Array.isArray(m.steps) ? m.steps.map((s) => s.title) : []
+    );
 
     setLoadingAI(true);
     setError(null);
@@ -316,20 +341,41 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
         "/api/interview",
         {
           taskStructure: trimmedStructure,
-          messages: nextMessages,
+          messages: nextMessages.map((m) => ({
+            role: m.role,
+            text: m.text,
+          })),
+          deliveredSteps,
           forceSummary,
         },
         "Nepodařilo se získat odpověď od AI. Zkuste to prosím znovu."
       );
+
+      if (sessionIdRef.current !== requestSessionId) return;
 
       const replyText =
         typeof data.reply === "string" && data.reply.trim()
           ? data.reply.trim()
           : "Můžeme pokračovat — co je pro Vás nyní nejdůležitější?";
 
+      const returnedSteps = Array.isArray(data.steps)
+        ? data.steps.filter(
+            (s): s is InterviewFocusItem =>
+              Boolean(s) &&
+              typeof s.title === "string" &&
+              s.title.trim().length > 0
+          )
+        : [];
+
+      const assistantMsg: InterviewMessage = {
+        role: "assistant",
+        text: replyText,
+        ...(returnedSteps.length > 0 ? { steps: returnedSteps } : {}),
+      };
+
       const updatedMessages: InterviewMessage[] = [
         ...nextMessages,
-        { role: "assistant", text: replyText },
+        assistantMsg,
       ];
       setMessages(updatedMessages);
       setInterviewStarted(true);
@@ -358,21 +404,27 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
         void playAssistantSpeech(replyText, updatedMessages.length - 1);
       }
     } catch (err) {
+      if (sessionIdRef.current !== requestSessionId) return;
       setError(
         err instanceof Error
           ? err.message
           : "Došlo k chybě při spojení se serverem."
       );
     } finally {
-      setLoadingAI(false);
+      if (sessionIdRef.current === requestSessionId) {
+        setLoadingAI(false);
+      }
     }
   };
 
   const handleStartInterview = () => {
+    sessionIdRef.current += 1;
+    stopMediaRecording(true);
     stopAudioPlayback();
     setLastInputWasVoice(false);
     setSummary(null);
     setMessages([]);
+    setLoadingAI(false);
     void callInterviewApi([], false, false);
   };
 
@@ -409,6 +461,21 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     void callInterviewApi(nextMessages, false, false);
   };
 
+  const handleQuickNextSteps = () => {
+    if (loadingAI || transcribingTarget !== null) return;
+    stopAudioPlayback();
+    setInterviewStarted(true);
+    const nextMessages: InterviewMessage[] = [
+      ...messages,
+      {
+        role: "user",
+        text: "Hotovo nebo pokračuji dál — dejte mi prosím rovnou další 3 konkrétní mini-kroky k dokončení.",
+      },
+    ];
+    setMessages(nextMessages);
+    void callInterviewApi(nextMessages, false, lastInputWasVoice);
+  };
+
   const handleRequestSummaryNow = () => {
     if (loadingAI || transcribingTarget !== null) return;
     stopAudioPlayback();
@@ -416,12 +483,15 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
   };
 
   const handleResetInterview = () => {
-    stopMediaRecording();
+    sessionIdRef.current += 1;
+    stopMediaRecording(true);
     stopAudioPlayback();
     setMessages([]);
     setSummary(null);
     setInterviewStarted(false);
     setLastInputWasVoice(false);
+    setLoadingAI(false);
+    setTranscribingTarget(null);
     setReplyInput("");
     setError(null);
     setMicNotice(null);
@@ -432,12 +502,12 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     setMicNotice(null);
 
     if (recordingTarget === target) {
-      stopMediaRecording();
+      stopMediaRecording(false);
       return;
     }
 
     if (recordingTarget !== null) {
-      stopMediaRecording();
+      stopMediaRecording(true);
     }
 
     stopAudioPlayback();
@@ -459,10 +529,14 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
       mediaStreamRef.current = stream;
       audioChunksRef.current = [];
 
-      const preferredMime = MediaRecorder.isTypeSupported("audio/webm")
+      const preferredMime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : MediaRecorder.isTypeSupported("audio/webm")
         ? "audio/webm"
         : MediaRecorder.isTypeSupported("audio/mp4")
         ? "audio/mp4"
+        : MediaRecorder.isTypeSupported("audio/ogg")
+        ? "audio/ogg"
         : "";
 
       let recorder: MediaRecorder;
@@ -479,6 +553,8 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
           : new MediaRecorder(stream);
       }
 
+      const recordingSessionId = sessionIdRef.current;
+      discardRecordingRef.current = false;
       mediaRecorderRef.current = recorder;
       setRecordingTarget(target);
       setRecordingSeconds(0);
@@ -501,6 +577,14 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
           mediaStreamRef.current = null;
         }
 
+        if (
+          discardRecordingRef.current ||
+          sessionIdRef.current !== recordingSessionId
+        ) {
+          discardRecordingRef.current = false;
+          return;
+        }
+
         if (chunks.length === 0) return;
 
         const mimeType = recorder.mimeType || "audio/webm";
@@ -512,7 +596,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
           return;
         }
 
-        void transcribeAndApply(blob, mimeType, target);
+        void transcribeAndApply(blob, mimeType, target, recordingSessionId);
       };
 
       recorder.start(250);
@@ -527,7 +611,8 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
   const transcribeAndApply = async (
     blob: Blob,
     mimeType: string,
-    target: "structure" | "reply"
+    target: "structure" | "reply",
+    requestSessionId = sessionIdRef.current
   ) => {
     setTranscribingTarget(target);
     setError(null);
@@ -539,6 +624,8 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
         { audioBase64, mimeType },
         "Přepis hlasu se nezdařil."
       );
+
+      if (sessionIdRef.current !== requestSessionId) return;
 
       const transcript = (data.text || "").trim();
       if (!transcript) {
@@ -563,13 +650,16 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
         void callInterviewApi(nextMessages, false, true);
       }
     } catch (err) {
+      if (sessionIdRef.current !== requestSessionId) return;
       setMicNotice(
         err instanceof Error
           ? `${err.message} Můžete odpovědět i normálním psaním.`
           : "Přepis mikrofonu selhal. Použijte prosím textové pole."
       );
     } finally {
-      setTranscribingTarget(null);
+      if (sessionIdRef.current === requestSessionId) {
+        setTranscribingTarget(null);
+      }
     }
   };
 
@@ -608,6 +698,10 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     summary.focusNow.every((s) => isStepInTodo(s.title));
 
   const userTurns = messages.filter((m) => m.role === "user").length;
+  const totalDeliveredSteps = messages.reduce(
+    (sum, m) => sum + (m.steps?.length || 0),
+    0
+  );
 
   return (
     <div className="space-y-8">
@@ -839,20 +933,19 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                 2. Rozhovor s AI
               </h2>
               <p className="mt-0.5 text-xs text-[#355A4E]">
-                AI se krátce doptá, co vás nejvíc brzdí. Můžete psát normálně do
-                textového pole níže nebo odpovídat hlasem (stačí 2–3 krátké
-                odpovědi).
+                AI Vám rovnou dává 3 konkrétní mini-kroky a pokračuje s Vámi
+                krok za krokem tak dlouho, dokud rozhovor sami neukončíte.
               </p>
             </div>
 
-            {interviewStarted && userTurns >= 1 && !summary && (
+            {interviewStarted && (userTurns >= 1 || totalDeliveredSteps > 0) && (
               <button
                 type="button"
                 onClick={handleRequestSummaryNow}
                 disabled={loadingAI || transcribingTarget !== null}
                 className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-xs font-semibold text-[#123B2E] hover:bg-[#C3E4D6] disabled:opacity-50 transition-colors whitespace-nowrap"
               >
-                Vyhodnotit rozhovor teď
+                Ukončit a shrnout rozhovor
               </button>
             )}
           </div>
@@ -862,11 +955,11 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
               <div className="py-6 text-center max-w-md mx-auto space-y-3.5">
                 <div className="space-y-1.5">
                   <p className="text-sm font-medium text-[#0E2B22]">
-                    Rozhovor můžete spustit kliknutím nebo rovnou napsat zprávu
+                    Spusťte rozhovor nebo rovnou napište svůj úkol níže
                   </p>
                   <p className="text-xs text-[#355A4E] leading-relaxed">
-                    Pokud nechcete mluvit, stačí napsat níže do textového pole.
-                    Nebo klikněte sem a AI se vás na úvod zeptá sama.
+                    AI hned začne konkrétními 3 mini-kroky a bude s Vámi
+                    pokračovat krok za krokem až do konce úkolu.
                   </p>
                 </div>
                 <button
@@ -884,11 +977,18 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="space-y-3 max-h-[360px] overflow-y-auto pr-1">
+              <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
                 {messages.map((msg, idx) => {
                   const isUser = msg.role === "user";
                   const isThisSpeaking = speakingIndex === idx;
                   const isThisLoadingTts = loadingTtsIndex === idx;
+                  const stepBaseOffset = messages
+                    .slice(0, idx)
+                    .reduce((sum, prev) => sum + (prev.steps?.length || 0), 0);
+                  const msgSteps = msg.steps || [];
+                  const allMsgStepsAdded =
+                    msgSteps.length > 0 &&
+                    msgSteps.every((s) => isStepInTodo(s.title));
 
                   return (
                     <div
@@ -898,7 +998,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                       }`}
                     >
                       <div
-                        className={`max-w-[90%] rounded-xl px-4 py-3 text-sm leading-relaxed border ${
+                        className={`max-w-[94%] rounded-xl px-4 py-3 text-sm leading-relaxed border ${
                           isUser
                             ? "bg-[#C7EAE0] border-[#8ECBB6] text-[#0A2B21]"
                             : "bg-[#F5FBF8] border-[#C7E2D6] text-[#0E2B22]"
@@ -942,6 +1042,94 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                           )}
                         </div>
                         <p className="whitespace-pre-line">{msg.text}</p>
+
+                        {!isUser && msgSteps.length > 0 && (
+                          <div className="mt-3 pt-3 border-t border-[#D3EAE0] space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#1A634C]">
+                                Konkrétní mini-kroky k provedení:
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  for (const step of msgSteps) {
+                                    handleAddFocusStep(step);
+                                  }
+                                }}
+                                disabled={allMsgStepsAdded}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                  allMsgStepsAdded
+                                    ? "bg-[#CFECE0] border-[#9CD0BC] text-[#114434] cursor-default"
+                                    : "bg-[#A4DEC7] border-[#72C0A2] text-[#0A2B21] hover:bg-[#8ED3B8]"
+                                }`}
+                              >
+                                {allMsgStepsAdded ? (
+                                  <>
+                                    <Check className="w-3 h-3" />
+                                    <span>Vše v To-do</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Plus className="w-3 h-3" />
+                                    <span>Přidat vše do To-do</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+
+                            <ol className="space-y-2">
+                              {msgSteps.map((step, sIdx) => {
+                                const added = isStepInTodo(step.title);
+                                const stepNum = String(
+                                  stepBaseOffset + sIdx + 1
+                                ).padStart(2, "0");
+                                return (
+                                  <li
+                                    key={`${idx}-${sIdx}-${step.title}`}
+                                    className="rounded-lg bg-[#E7F4EE] border border-[#CCE4D9] px-3 py-2.5 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5"
+                                  >
+                                    <div className="space-y-0.5 min-w-0">
+                                      <p className="text-xs font-semibold text-[#0E2B22]">
+                                        <span className="text-[#1A634C] tabular-nums mr-1.5">
+                                          {stepNum}.
+                                        </span>
+                                        {step.title}
+                                      </p>
+                                      <p className="text-xs text-[#2D5246] leading-relaxed">
+                                        {step.detail}
+                                      </p>
+                                      <p className="text-[11px] text-[#477063] tabular-nums">
+                                        Odhad: {step.estimatedMinutes}
+                                      </p>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAddFocusStep(step)}
+                                      disabled={added}
+                                      className={`shrink-0 inline-flex items-center gap-1 min-h-[30px] px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                        added
+                                          ? "bg-[#CFECE0] border-[#9CD0BC] text-[#114434] cursor-default"
+                                          : "bg-[#A4DEC7] border-[#72C0A2] text-[#0A2B21] hover:bg-[#8ED3B8]"
+                                      }`}
+                                    >
+                                      {added ? (
+                                        <>
+                                          <Check className="w-3 h-3" />
+                                          <span>V To-do</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Plus className="w-3 h-3" />
+                                          <span>+ Do To-do</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  </li>
+                                );
+                              })}
+                            </ol>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -951,7 +1139,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                   <div className="flex items-start">
                     <div className="rounded-xl px-4 py-3 bg-[#F5FBF8] border border-[#C7E2D6] text-xs text-[#355A4E] inline-flex items-center gap-2">
                       <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1D634C]" />
-                      <span>AI připravuje odpověď…</span>
+                      <span>AI připravuje další mini-kroky…</span>
                     </div>
                   </div>
                 )}
@@ -961,6 +1149,15 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
             )}
 
             <div className="pt-4 border-t border-[#CBE3D8] space-y-3">
+              {error && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800"
+                >
+                  {error}
+                </div>
+              )}
+
               <form
                 onSubmit={handleSendTextReply}
                 className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5"
@@ -970,7 +1167,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                     htmlFor="interview-reply-input"
                     className="block text-xs font-medium text-[#12382D]"
                   >
-                    Napsat zprávu do rozhovoru
+                    Napsat zprávu nebo reakci do rozhovoru
                   </label>
                   <textarea
                     id="interview-reply-input"
@@ -984,7 +1181,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                       }
                     }}
                     disabled={loadingAI || recordingTarget === "reply"}
-                    placeholder="Napište sem, co potřebujete vyřešit nebo odpovězte na otázku AI…"
+                    placeholder="Napište, jaký úkol řešíte, co jste už udělali, nebo na čem jste se zastavili…"
                     className="w-full rounded-lg border border-[#B5D7C9] bg-[#F5FBF8] px-3.5 py-2 text-sm text-[#0E2B22] placeholder:text-[#6E9285] focus:border-[#62B596] focus:outline-none focus:ring-2 focus:ring-[#62B596]/25 resize-y leading-relaxed"
                   />
                 </div>
@@ -1003,6 +1200,19 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
               </form>
 
               <div className="flex flex-wrap items-center gap-2.5">
+                {interviewStarted &&
+                  (userTurns > 0 || taskStructure.trim().length > 0) && (
+                    <button
+                      type="button"
+                      onClick={handleQuickNextSteps}
+                      disabled={loadingAI || transcribingTarget !== null}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-xs font-semibold text-[#0A2B21] hover:bg-[#8ED3B8] disabled:opacity-55 transition-colors whitespace-nowrap"
+                    >
+                      <span>Další 3 mini-kroky</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+
                 <button
                   type="button"
                   onClick={() => void handleToggleRecording("reply")}
@@ -1035,8 +1245,8 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                 </button>
 
                 <span className="text-xs text-[#436B5E]">
-                  Odeslání textu klávesou Enter · po mluvené odpovědi AI přečte
-                  reakci nahlas
+                  Enter odešle zprávu · rozhovor pokračuje, dokud jej sami
+                  neukončíte
                 </span>
               </div>
             </div>
@@ -1055,11 +1265,11 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                 id="interview-summary-heading"
                 className="text-xl font-semibold tracking-tight text-[#0E2B22]"
               >
-                Výsledek rozhovoru a plán na prvních 15 minut
+                Shrnutí rozhovoru a další kroky
               </h2>
               <p className="mt-1 text-xs text-[#355A4E]">
-                Shrnutí podle toho, co jste řekl/a, s konkrétním doporučením co
-                teď vynechat a do čeho se pustit.
+                Shrnutí podle Vašeho rozhovoru, s doporučením co teď pustit z
+                hlavy a do čeho se pustit.
               </p>
             </div>
 

@@ -102,6 +102,7 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<StepsResponse | null>(null);
+  const [stepHistory, setStepHistory] = useState<MicroStep[]>([]);
   const [lastTaskLabel, setLastTaskLabel] = useState<string>("");
   const [lastTimeLabel, setLastTimeLabel] = useState<string>("");
   const [lastEnergyLabel, setLastEnergyLabel] = useState<string>("");
@@ -113,6 +114,7 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
     if (prefillTask) {
       setTask(prefillTask);
       setResult(null);
+      setStepHistory([]);
       setError(null);
       setStepRound(1);
       onClearPrefill();
@@ -135,13 +137,14 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
     return todos.some((item) => item.text.trim().toLowerCase() === normalized);
   };
 
-  const requestSteps = async (previousSteps?: string[]) => {
-    const trimmedTask = task.trim();
+  const requestSteps = async (previousSteps?: string[], taskOverride?: string) => {
+    const trimmedTask = (taskOverride ?? task).trim();
     if (!trimmedTask) {
       setError("Napište prosím nejprve úkol, který odkládáte.");
       return;
     }
 
+    const isFollowUp = Boolean(previousSteps && previousSteps.length > 0);
     setLoading(true);
     setError(null);
 
@@ -158,20 +161,24 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
         "Nepodařilo se navrhnout kroky. Zkuste to prosím znovu."
       );
 
+      const newSteps = Array.isArray(data.steps) ? data.steps : [];
       const typed: StepsResponse = {
         encouragement:
           data.encouragement || "Stačí udělat jen ten první malý pohyb.",
-        steps: Array.isArray(data.steps) ? data.steps : [],
+        steps: newSteps,
       };
+
+      const nextRound = isFollowUp ? stepRound + 1 : 1;
       setResult(typed);
+      setStepHistory((prev) =>
+        isFollowUp ? [...prev, ...newSteps] : [...newSteps]
+      );
       setLastTaskLabel(trimmedTask);
       setLastTimeLabel(effectiveTime);
       setLastEnergyLabel(energy);
-      const nextRound =
-        previousSteps && previousSteps.length > 0 ? stepRound + 1 : 1;
       setStepRound(nextRound);
 
-      if (typed.steps && typed.steps.length > 0) {
+      if (typed.steps.length > 0) {
         onSaveNote({
           kind: "steps",
           title:
@@ -179,7 +186,10 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
               ? `${trimmedTask} (část ${nextRound})`
               : trimmedTask,
           summary: typed.encouragement,
-          context: `${effectiveTime} · ${energy} energie · ${effectiveObstacle}`,
+          context:
+            nextRound > 1
+              ? `Pokračování · ${energy} energie`
+              : `${effectiveTime} · ${energy} energie · ${effectiveObstacle}`,
           items: typed.steps.map((s) => ({
             title: s.title,
             detail: s.detail,
@@ -204,14 +214,17 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
   };
 
   const handleGenerateFollowUp = () => {
-    if (!result) return;
-    const prev = result.steps.map((s) => s.title);
-    void requestSteps(prev);
+    if (!result || loading) return;
+    const allPriorTitles = (stepHistory.length > 0 ? stepHistory : result.steps).map(
+      (s) => s.title
+    );
+    void requestSteps(allPriorTitles, lastTaskLabel || task.trim());
   };
 
   const handleContinueNextTask = () => {
     setTask("");
     setResult(null);
+    setStepHistory([]);
     setError(null);
     setLastTaskLabel("");
     setStepRound(1);
@@ -248,6 +261,13 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
     result !== null &&
     result.steps.length > 0 &&
     result.steps.every((s) => isStepInTodo(s.title));
+
+  const priorSteps =
+    result && stepHistory.length > result.steps.length
+      ? stepHistory.slice(0, stepHistory.length - result.steps.length)
+      : [];
+
+  const stepStartOffset = priorSteps.length;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -309,7 +329,7 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
             <div>
               <span className="block text-sm font-medium text-[#12382D] mb-2">
-                Dostupný čas
+                Čas na první rozjezd
               </span>
               <div
                 role="radiogroup"
@@ -514,10 +534,12 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
             </h2>
             <p className="mt-1 text-xs text-[#355A4E]">
               {result
-                ? `${lastTaskLabel} · ${lastTimeLabel || effectiveTime} · ${
-                    lastEnergyLabel || energy
-                  } energie`
-                : "Přesně 3 malé konkrétní kroky k vašemu zadání"}
+                ? stepRound > 1
+                  ? `${lastTaskLabel} · ${stepRound}. sada kroků (pokračování k dokončení úkolu)`
+                  : `${lastTaskLabel} · úvodní čas ${lastTimeLabel || effectiveTime} · ${
+                      lastEnergyLabel || energy
+                    } energie`
+                : "Přesně 3 malé konkrétní kroky — pak si můžete kdykoli přidávat další až do konce úkolu"}
             </p>
           </div>
 
@@ -595,12 +617,53 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
               {result.encouragement}
             </p>
 
+            {priorSteps.length > 0 && (
+              <details className="mt-3 rounded-lg border border-[#C7E2D6] bg-[#DCEEE6] px-4 py-2.5">
+                <summary className="cursor-pointer text-xs font-semibold text-[#134637] select-none">
+                  Předchozí kroky ({priorSteps.length}) — klikněte pro zobrazení
+                </summary>
+                <ol className="mt-2.5 divide-y divide-[#CBE3D8] border-t border-[#CBE3D8]">
+                  {priorSteps.map((prevStep, pIdx) => {
+                    const added = isStepInTodo(prevStep.title);
+                    return (
+                      <li
+                        key={`${prevStep.title}-${pIdx}`}
+                        className="py-2 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <span className="text-[#1A4639]">
+                          <span className="font-semibold tabular-nums mr-1.5">
+                            {String(pIdx + 1).padStart(2, "0")}.
+                          </span>
+                          {prevStep.title}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleAddStep(prevStep)}
+                          disabled={added}
+                          className={`shrink-0 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                            added
+                              ? "bg-[#CFECE0] border-[#9CD0BC] text-[#114434] cursor-default"
+                              : "bg-[#F5FBF8] border-[#B2D7C8] text-[#123B2E] hover:bg-[#C3E4D6]"
+                          }`}
+                        >
+                          {added ? "V To-do" : "+ To-do"}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </details>
+            )}
+
             <ol className="divide-y divide-[#CBE3D8]">
               {result.steps.map((step, index) => {
                 const added = isStepInTodo(step.title);
-                const numberLabel = String(index + 1).padStart(2, "0");
+                const numberLabel = String(stepStartOffset + index + 1).padStart(
+                  2,
+                  "0"
+                );
                 return (
-                  <li key={`${step.title}-${index}`} className="py-5">
+                  <li key={`${stepStartOffset}-${step.title}-${index}`} className="py-5">
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                       <div className="space-y-1.5">
                         <div className="flex items-baseline gap-2.5">
@@ -649,26 +712,42 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
               })}
             </ol>
 
+            {error && (
+              <div
+                role="alert"
+                className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+              >
+                {error}
+              </div>
+            )}
+
             <div className="pt-5 border-t border-[#CBE3D8] space-y-3">
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
-                  onClick={handleContinueNextTask}
-                  className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-[#0A2B21] text-xs font-semibold hover:bg-[#8ED3B8] transition-colors whitespace-nowrap"
+                  onClick={handleGenerateFollowUp}
+                  disabled={loading}
+                  className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-[#0A2B21] text-xs font-semibold hover:bg-[#8ED3B8] disabled:opacity-60 transition-colors whitespace-nowrap"
                 >
-                  <span>Pokračovat se zadáním dalšího úkolu</span>
+                  <span>Další 3 kroky k dokončení</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
 
                 <button
                   type="button"
-                  onClick={handleGenerateFollowUp}
+                  onClick={handleContinueNextTask}
                   disabled={loading}
                   className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-[#123B2E] text-xs font-medium hover:bg-[#C3E4D6] transition-colors whitespace-nowrap"
                 >
-                  <span>Další 3 navazující kroky k tomuto úkolu</span>
+                  <span>Zadat jiný úkol</span>
                 </button>
               </div>
+
+              <p className="text-[11px] text-[#436B5E] leading-relaxed">
+                I když úvodní časový blok už vypršel, můžete si postupně
+                klikat na „Další 3 kroky k dokončení“ tak dlouho, dokud celý
+                úkol nedotáhnete až do konce.
+              </p>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <button

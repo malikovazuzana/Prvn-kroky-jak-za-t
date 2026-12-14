@@ -95,6 +95,7 @@ export interface SavedResource {
 export interface InterviewMessage {
   role: "user" | "assistant";
   text: string;
+  steps?: InterviewFocusItem[];
 }
 
 export interface InterviewFocusItem {
@@ -112,6 +113,7 @@ export interface InterviewSummary {
 export interface InterviewApiResponse {
   reply: string;
   readyForSummary: boolean;
+  steps?: InterviewFocusItem[];
   summary?: InterviewSummary;
 }
 
