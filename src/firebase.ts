@@ -1,12 +1,9 @@
 import { initializeApp } from "firebase/app";
 import {
   GoogleAuthProvider,
-  createUserWithEmailAndPassword,
   getAuth,
-  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
-  updateProfile,
 } from "firebase/auth";
 import {
   doc,
@@ -22,6 +19,7 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: "select_account" });
 
 export const OperationType = {
   CREATE: "create",
@@ -92,76 +90,55 @@ async function testConnection(): Promise<void> {
 }
 void testConnection();
 
-export function usernameToAuthEmail(input: string): string {
-  const trimmed = input.trim();
-  if (trimmed.includes("@")) {
-    return trimmed.toLowerCase();
-  }
-  const normalized = trimmed
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]/g, "");
-  return `${normalized}@prvni-krok.app`;
-}
+const ensuredProfileUids = new Set<string>();
+const inFlightProfileSyncs = new Map<string, Promise<void>>();
 
 export async function ensureUserProfile(
   uid: string,
   rawName: string
 ): Promise<void> {
-  const safeName = (rawName.trim() || "Uživatel").slice(0, 80);
-  const path = `users/${uid}`;
-  const userRef = doc(db, "users", uid);
-  try {
-    const snap = await getDoc(userRef);
-    if (!snap.exists()) {
-      await setDoc(userRef, {
-        ownerId: uid,
-        username: safeName,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  if (ensuredProfileUids.has(uid)) {
+    return;
   }
-}
 
-export async function registerWithUsername(
-  usernameInput: string,
-  password: string
-) {
-  const email = usernameToAuthEmail(usernameInput);
-  const credential = await createUserWithEmailAndPassword(auth, email, password);
-  const displayName = usernameInput.trim().slice(0, 80);
-  await updateProfile(credential.user, { displayName });
-  await ensureUserProfile(credential.user.uid, displayName);
-  return credential.user;
-}
+  const existingPromise = inFlightProfileSyncs.get(uid);
+  if (existingPromise) {
+    return existingPromise;
+  }
 
-export async function loginWithUsername(
-  usernameInput: string,
-  password: string
-) {
-  const email = usernameToAuthEmail(usernameInput);
-  const credential = await signInWithEmailAndPassword(auth, email, password);
-  await ensureUserProfile(
-    credential.user.uid,
-    credential.user.displayName || usernameInput.trim()
-  );
-  return credential.user;
+  const syncPromise = (async () => {
+    const safeName = (rawName.trim() || "Uživatel").slice(0, 80);
+    const path = `users/${uid}`;
+    const userRef = doc(db, "users", uid);
+    try {
+      const snap = await getDoc(userRef);
+      if (!snap.exists()) {
+        await setDoc(userRef, {
+          ownerId: uid,
+          username: safeName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      ensuredProfileUids.add(uid);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    } finally {
+      inFlightProfileSyncs.delete(uid);
+    }
+  })();
+
+  inFlightProfileSyncs.set(uid, syncPromise);
+  return syncPromise;
 }
 
 export async function loginWithGoogle() {
   const credential = await signInWithPopup(auth, googleProvider);
-  const fallbackName =
-    credential.user.displayName ||
-    credential.user.email?.split("@")[0] ||
-    "Uživatel";
-  await ensureUserProfile(credential.user.uid, fallbackName);
   return credential.user;
 }
 
 export async function logoutUser() {
+  ensuredProfileUids.clear();
+  inFlightProfileSyncs.clear();
   await signOut(auth);
 }

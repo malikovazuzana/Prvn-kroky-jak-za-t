@@ -394,6 +394,10 @@ export default function App() {
         payload.meta = meta.trim().slice(0, 100);
       }
       try {
+        await ensureUserProfile(
+          uid,
+          user?.displayName || user?.email?.split("@")[0] || "Uživatel"
+        );
         await setDoc(doc(db, "users", uid, "todos", todoId), payload);
         setCloudError(null);
       } catch (error) {
@@ -565,6 +569,10 @@ export default function App() {
       const noteId = makeDocId("note");
       const path = `users/${uid}/notes/${noteId}`;
       try {
+        await ensureUserProfile(
+          uid,
+          user?.displayName || user?.email?.split("@")[0] || "Uživatel"
+        );
         await setDoc(doc(db, "users", uid, "notes", noteId), {
           ownerId: uid,
           kind: note.kind,
@@ -816,7 +824,7 @@ export default function App() {
                   onClick={() => setAuthModalOpen(true)}
                   className="px-2.5 py-1 rounded-md bg-[#D5ECE2] hover:bg-[#C3E4D6] font-medium text-[#113D30] transition-colors"
                 >
-                  Přihlásit nebo zaregistrovat pro trvalé uložení
+                  Přihlásit přes Google pro trvalé uložení
                 </button>
               </p>
             )}

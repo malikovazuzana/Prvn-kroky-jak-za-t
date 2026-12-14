@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, Loader2, Plus, RotateCcw } from "lucide-react";
+import { postApiJson } from "../lib/api";
 import {
   type AvailableTime,
   type EnergyLevel,
@@ -145,33 +146,17 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
     setError(null);
 
     try {
-      const response = await fetch("/api/steps", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const data = await postApiJson<Partial<StepsResponse>>(
+        "/api/steps",
+        {
           task: trimmedTask,
           availableTime: effectiveTime,
           energy,
           obstacle: effectiveObstacle,
           previousSteps,
-        }),
-      });
-
-      const rawText = await response.text();
-      let data: Partial<StepsResponse> & { error?: string } = {};
-      try {
-        data = JSON.parse(rawText || "{}");
-      } catch {
-        throw new Error(
-          "Server vrátil nečekanou odpověď. Zkuste to prosím znovu."
-        );
-      }
-
-      if (!response.ok) {
-        throw new Error(
-          data?.error || "Nepodařilo se navrhnout kroky. Zkuste to znovu."
-        );
-      }
+        },
+        "Nepodařilo se navrhnout kroky. Zkuste to prosím znovu."
+      );
 
       const typed: StepsResponse = {
         encouragement:

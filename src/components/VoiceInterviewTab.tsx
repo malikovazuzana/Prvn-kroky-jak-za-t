@@ -13,6 +13,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { postApiJson } from "../lib/api";
 import {
   DEFAULT_TODO_COLOR,
   type InterviewApiResponse,
@@ -180,7 +181,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = "cs-CZ";
-      utterance.rate = 1.15;
+      utterance.rate = 1.25;
       const voices = window.speechSynthesis.getVoices();
       const czVoice = voices.find((v) =>
         v.lang.toLowerCase().startsWith("cs")
@@ -206,6 +207,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
       const response = await fetch("/api/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
         body: JSON.stringify({ text }),
       });
 
@@ -229,10 +231,10 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
       const audio = new Audio(
         `data:${data.mimeType || "audio/wav"};base64,${data.audioBase64}`
       );
-      audio.defaultPlaybackRate = 1.15;
-      audio.playbackRate = 1.15;
+      audio.defaultPlaybackRate = 1.28;
+      audio.playbackRate = 1.28;
       audio.onloadedmetadata = () => {
-        audio.playbackRate = 1.15;
+        audio.playbackRate = 1.28;
       };
       activeAudioRef.current = audio;
       setLoadingTtsIndex(null);
@@ -310,34 +312,20 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     setError(null);
 
     try {
-      const response = await fetch("/api/interview", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const data = await postApiJson<Partial<InterviewApiResponse>>(
+        "/api/interview",
+        {
           taskStructure: trimmedStructure,
           messages: nextMessages,
           forceSummary,
-        }),
-      });
-
-      const rawText = await response.text();
-      let data: Partial<InterviewApiResponse> & { error?: string } = {};
-      try {
-        data = JSON.parse(rawText || "{}");
-      } catch {
-        throw new Error("Server vrátil nečekanou odpověď. Zkuste to prosím znovu.");
-      }
-
-      if (!response.ok) {
-        throw new Error(
-          data?.error || "Nepodařilo se získat odpověď od AI. Zkuste to znovu."
-        );
-      }
+        },
+        "Nepodařilo se získat odpověď od AI. Zkuste to prosím znovu."
+      );
 
       const replyText =
         typeof data.reply === "string" && data.reply.trim()
           ? data.reply.trim()
-          : "Můžeme jít dál — co je pro vás teď nejdůležitější?";
+          : "Můžeme pokračovat — co je pro Vás nyní nejdůležitější?";
 
       const updatedMessages: InterviewMessage[] = [
         ...nextMessages,
@@ -546,23 +534,11 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
 
     try {
       const audioBase64 = await blobToBase64(blob);
-      const response = await fetch("/api/transcribe", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ audioBase64, mimeType }),
-      });
-
-      const rawText = await response.text();
-      let data: { text?: string; error?: string } = {};
-      try {
-        data = JSON.parse(rawText || "{}");
-      } catch {
-        throw new Error("Přepis hlasu se nezdařil.");
-      }
-
-      if (!response.ok) {
-        throw new Error(data.error || "Přepis hlasu se nezdařil.");
-      }
+      const data = await postApiJson<{ text?: string }>(
+        "/api/transcribe",
+        { audioBase64, mimeType },
+        "Přepis hlasu se nezdařil."
+      );
 
       const transcript = (data.text || "").trim();
       if (!transcript) {

@@ -9,6 +9,7 @@ import {
   Plus,
   Scale,
 } from "lucide-react";
+import { postApiJson } from "../lib/api";
 import {
   DEFAULT_TODO_COLOR,
   type DayCheckResponse,
@@ -178,30 +179,14 @@ export const DayCheckTab: React.FC<DayCheckTabProps> = ({
     setItemChoices({});
 
     try {
-      const response = await fetch("/api/day-check", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const data = await postApiJson<Partial<DayCheckResponse>>(
+        "/api/day-check",
+        {
           tasksText: trimmed,
           capacity,
-        }),
-      });
-
-      const rawText = await response.text();
-      let data: Partial<DayCheckResponse> & { error?: string } = {};
-      try {
-        data = JSON.parse(rawText || "{}");
-      } catch {
-        throw new Error(
-          "Server vrátil nečekanou odpověď. Zkuste to prosím znovu."
-        );
-      }
-
-      if (!response.ok) {
-        throw new Error(
-          data?.error || "Nepodařilo se rozvrhnout denní plán. Zkuste to znovu."
-        );
-      }
+        },
+        "Nepodařilo se rozvrhnout denní plán. Zkuste to prosím znovu."
+      );
 
       const typed: DayCheckResponse = {
         workloadLevel:

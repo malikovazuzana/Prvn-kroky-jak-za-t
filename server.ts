@@ -1,5 +1,6 @@
 import "dotenv/config";
 import express from "express";
+import fs from "node:fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
@@ -238,21 +239,41 @@ const ALLOWED_AUDIO_MIME_TYPES = new Set([
 
 async function startServer(): Promise<void> {
   const app = express();
-  app.use(express.json({ limit: "8mb" }));
+  app.set("trust proxy", 1);
+  app.use(express.json({ limit: "15mb" }));
   app.use(
     (
       err: unknown,
-      _req: express.Request,
+      req: express.Request,
       res: express.Response,
       next: express.NextFunction
     ) => {
-      if (err instanceof SyntaxError) {
-        res.status(400).json({ error: "Neplatný formát požadavku." });
-        return;
+      if (err) {
+        const errObj = err as { type?: string; status?: number };
+        if (errObj.type === "entity.too.large" || errObj.status === 413) {
+          res.status(413).json({
+            error: "Odeslaná nahrávka nebo text je příliš velký. Zkuste prosím kratší záznam.",
+          });
+          return;
+        }
+        if (err instanceof SyntaxError) {
+          res.status(400).json({ error: "Neplatný formát požadavku." });
+          return;
+        }
+        if (req.path.startsWith("/api/")) {
+          res.status(500).json({
+            error: "Došlo k chybě na serveru. Zkuste to prosím znovu.",
+          });
+          return;
+        }
       }
       next(err);
     }
   );
+
+  app.get("/api/health", (_req, res) => {
+    res.json({ ok: true });
+  });
 
   app.post("/api/steps", async (req, res) => {
     const body = (req.body || {}) as StepsRequestBody;
@@ -300,42 +321,44 @@ async function startServer(): Promise<void> {
         `Přesný důvod / překážka, proč mu to nejde nebo proč se mu nechce začít: "${obstacle || "neuvedeno"}".`,
         ...followUpSection,
         "",
-        "Navrhni PŘESNĚ 3 mimořádně promyšlené, maximálně konkrétní a okamžitě proveditelné mini-kroky v češtině.",
+        "Navrhněte PŘESNĚ 3 promyšlené, maximálně konkrétní a okamžitě proveditelné mini-kroky ve spisovné, slušné češtině.",
         "",
-        "Jak máš přemýšlet nad jakýmkoliv zadáním a překážkou:",
-        "1. DIAGNOSTIKA PŘEKÁŽKY — vždy vyřeš přímo ten konkrétní důvod, proč to nejde:",
-        "   - 'Přijde mi to složité, nevím jak začít' / zahlcení: neplánuj celý projekt. Vyizoluj jeden miniaturní vstupní bod, který nevyžaduje žádné velké rozhodování (např. otevřít soubor a napsat 3 hrubé nadpisy nebo vypsat 3 fakta, která už uživatel ví z hlavy).",
+        "JAZYK A TÓN (ZÁVAZNÉ):",
+        "- Používejte výhradně spisovnou, kultivovanou a zdvořilou češtinu se zdvořilým VYKÁNÍM (např. 'otevřete', 'napište', 'Vám', 'Vaše'). Nikdy netykejte a nepoužívejte hovorové výrazy.",
+        "",
+        "Jak přemýšlet nad jakýmkoliv zadáním a překážkou:",
+        "1. DIAGNOSTIKA PŘEKÁŽKY — vždy vyřešte přímo ten konkrétní důvod, proč to nejde:",
+        "   - 'Přijde mi to složité, nevím jak začít' / zahlcení: neplánujte celý projekt. Vyizolujte jeden miniaturní vstupní bod, který nevyžaduje žádné velké rozhodování (např. otevřít soubor a napsat 3 hrubé nadpisy nebo vypsat 3 fakta, která uživatel zná z hlavy).",
         "   - 'Chybí mi zdroje / osnova, nevím jak na to' / nejasné zadání: krok 1 musí sehnat konkrétní záchytný bod (najít 1 vzor/článek, zkopírovat body zadání do prázdného dokumentu nebo sepsat 2 přesné otázky tomu, kdo to zadal).",
-        "   - 'Bojím se, že to nebude dobré' / perfekcionismus / stud: vědomě nastav nulovou laťku — pracuj s 'ošklivou nultou verzí', 'pracovním nástřelem pro nikoho' nebo 'konceptem, který se zatím neodesílá'.",
-        "   - 'Jsem unavený/á' / nízká energie / nechuť / nuda: udělej první krok čistě mechanický a pasivní (jen otevřít okno/dokument, přichystat podklad, vybrat 1 snadnou drobnost bez přemýšlení).",
-        "   - JAKÝKOLIV VLASTNÍ DŮVOD (např. strach z konfliktu, nepříjemný telefonát/e-mail, technický zásek, chybějící odpověď od kolegy, vztek, chaos v podkladech, bolest hlavy, moc lidí v kopii, termínový stres): vymysli chytrý psychologický i praktický obchvat přesně na tenhle problém (např. u nepříjemného hovoru napsat jen 3 odrážky na papírek, co chci říct; u technického problému zkopírovat přesnou chybu a vyzkoušet 1 nejjednodušší kontrolu; u čekání na kolegu poslat krátkou 2větnou zprávu a mezitím připravit kostru).",
+        "   - 'Bojím se, že to nebude dobré' / perfekcionismus / stud: vědomě nastavte nízkou úvodní laťku — pracujte s pracovním nástřelem nebo konceptem, který se zatím neodesílá.",
+        "   - 'Jsem unavený/á' / nízká energie / nechuť / nuda: udělejte první krok čistě mechanický a snadný (jen otevřít okno/dokument, přichystat podklad, vybrat 1 jednoduchou drobnost).",
+        "   - JAKÝKOLIV VLASTNÍ DŮVOD (např. strach z konfliktu, nepříjemný telefonát/e-mail, technický problém, chybějící odpověď od kolegy, nepořádek v podkladech, únava, termínový stres): vymyslete praktický a ohleduplný první krok přesně na tento problém.",
         "",
-        "2. STAVBA 3 MINI-KROKŮ (dokonalá postupná rampa):",
-        "   - Krok 1 (Start do 15 sekund — téměř nulový odpor): nejmenší možný fyzický nebo digitální pohyb přímo v tom konkrétním nástroji/situaci (1–3 min).",
-        "   - Krok 2 (Hmatatelný posun — jádro na rozhýbání): plynule naváže na Krok 1 a udělá první malý, ale reálný kus práce přizpůsobený energii uživatele.",
-        "   - Krok 3 (Čistý mini-výsledek): uzavře tento časový blok něčím viditelným (uložený hrubý základ, napsané 3 odrážky, připravený koncept, odeslaný dotaz, jasný záchytný bod pro pokračování).",
+        "2. STAVBA 3 MINI-KROKŮ (postupná rampa):",
+        "   - Krok 1 (Start do 15 sekund — minimální odpor): nejmenší možný fyzický nebo digitální pohyb přímo v daném nástroji/situaci (1–3 min).",
+        "   - Krok 2 (Hmatatelný posun): plynule naváže na Krok 1 a udělá první malý, ale reálný kus práce přizpůsobený energii uživatele.",
+        "   - Krok 3 (Čistý mini-výsledek): uzavře tento časový blok něčím viditelným (uložený základ, napsané 3 odrážky, připravený koncept, odeslaný dotaz, jasný záchytný bod pro pokračování).",
         "",
-        "3. PŘÍSNÁ PRAVIDLA KVALITY:",
+        "3. PRAVIDLA KVALITY:",
         "   - Každý krok musí obsahovat konkrétní slova a realitu uživatelova úkolu (název dokumentu, tabulky, prezentace, kapitoly, e-mailu, telefonu, formuláře apod.).",
-        "   - ZÁKAZ obecných frází typu 'rozděl si úkol', 'udělej si plán', 'zamysli se nad tím', 'připrav si vše potřebné', 'motivuj se'.",
+        "   - ZÁKAZ obecných frází typu 'rozdělte si úkol', 'udělejte si plán', 'zamyslete se nad tím', 'připravte si vše potřebné'.",
         "   - Součet odhadovaných časů všech 3 kroků musí rozumně sedět do zadaného dostupného času.",
-        "   - V `encouragement` napiš jednu lidskou, věcnou a trefnou větu bez klišé, která přesně pojmenuje, proč to s těmito 3 kroky půjde.",
+        "   - V `encouragement` napište jednu slušnou, spisovnou, věcnou a povzbudivou větu ve vykání, proč to s těmito 3 kroky půjde.",
       ].join("\n");
 
       const response = await generateStructuredJson(ai, {
         contents: prompt,
         systemInstruction:
-          "Jsi špičkový český stratég pro překonávání prokrastinace a rozjezd jakýchkoliv pracovních, studijních i osobních úkolů. Dokážeš si poradit s každým typem problému i s jakýmkoliv vlastním důvodem, proč to nejde, a vždy navrhneš přesně 3 geniálně jednoduché, konkrétní a okamžitě spustitelné mini-kroky.",
-        preferFastModel: false,
+          "Jste špičkový český průvodce pro překonávání prokrastinace a rozjezd pracovních, studijních i osobních úkolů. Komunikujete vždy spisovně, slušně a s úctou — zásadně uživateli VYKÁTE. Vždy navrhnete přesně 3 promyšlené, konkrétní a okamžitě proveditelné mini-kroky.",
+        preferFastModel: true,
         fastThinkingLevel: ThinkingLevel.LOW,
-        primaryTimeoutMs: 4200,
         responseSchema: {
           type: Type.OBJECT,
           properties: {
             encouragement: {
               type: Type.STRING,
               description:
-                "Jedna krátká, věcná a uklidňující věta v češtině reagující na uživatelovu překážku (max 20 slov).",
+                "Jedna krátká, spisovná, slušná a uklidňující věta v češtině (vykání) reagující na uživatelovu překážku (max 20 slov).",
             },
             steps: {
               type: Type.ARRAY,
@@ -346,12 +369,12 @@ async function startServer(): Promise<void> {
                   title: {
                     type: Type.STRING,
                     description:
-                      "Krátký akční název mikro-kroku (začínající slovesem v infinitivu nebo rozkazovacím způsobu, max 10 slov).",
+                      "Krátký spisovný akční název mikro-kroku ve vykání nebo infinitivu (max 10 slov).",
                   },
                   detail: {
                     type: Type.STRING,
                     description:
-                      "Krátké upřesnění v 1–2 větách, jak přesně krok udělat bez zbytečného přemýšlení.",
+                      "Krátké spisovné upřesnění v 1–2 větách ve vykání, jak přesně krok udělat.",
                   },
                   estimatedMinutes: {
                     type: Type.STRING,
@@ -440,16 +463,16 @@ async function startServer(): Promise<void> {
         "---",
         `Jak se dnes cítí / jaká je jeho kapacita dne: ${capacity || "běžný den"}.`,
         "",
-        "Úkol pro AI: Rozvrhni tyto položky do přehledného, realistického denního rozvrhu (časové bloky / části dne s přestávkami) a pouze laskavě poraď. NEROZHODUJ za uživatele přísně, co nesmí dělat — uživatel si sám řekne, jestli to zvládne, ty mu jen zkusíš rozumně poradit a nabídnout variantu.",
-        "1. Posuď orientační zátěž dne (lehky, primereny, pretizeny) a napiš přátelský komentář (overallVerdict), kde připomeneš, že konečné rozhodnutí je vždy na něm.",
-        "2. Vytvoř navržené rozvržení dne (schedule): každou položku zařaď do konkrétní části dne nebo orientačního času (např. '09:00–10:00 · Dopoledne', '13:30–14:15 · Odpoledne', 'Večer v klidu'), přidej krátkou radu jak na to nebo proč v tento čas, a označ orientační doporučení AI (adviceType: 'doporucuji_dnes' nebo 'zvazit_odlozeni' pokud by to už mohlo být moc).",
-        "3. Přidej krátkou laskavou radu na závěr (gentleTip), např. kde vložit pauzu nebo co pustit z hlavy, pokud to bude nad síly.",
+        "Úkol pro AI: Rozvrhněte tyto položky do přehledného, realistického denního rozvrhu (časové bloky / části dne s přestávkami) a zdvořile, spisovně poraďte. Vždy uživateli VYKEJTE a nikdy nerozhodujte přísně za něj — konečné rozhodnutí si vždy udělá sám.",
+        "1. Posuďte orientační zátěž dne (lehky, primereny, pretizeny) a napište zdvořilý spisovný komentář (overallVerdict), kde připomenete, že konečné rozhodnutí je vždy na uživateli.",
+        "2. Vytvořte navržené rozvržení dne (schedule): každou položku zařaďte do konkrétní části dne nebo orientačního času (např. '09:00–10:00 · Dopoledne', '13:30–14:15 · Odpoledne', 'Večer v klidu'), přidejte krátkou spisovnou radu ve vykání a označte orientační doporučení AI (adviceType: 'doporucuji_dnes' nebo 'zvazit_odlozeni').",
+        "3. Přidejte krátkou zdvořilou radu na závěr (gentleTip) ve vykání.",
       ].join("\n");
 
       const response = await generateStructuredJson(ai, {
         contents: prompt,
         systemInstruction:
-          "Jsi podpůrný český plánovač dne. Rozvrhuješ uživatelův den do realistických časových bloků a jen jemně radíš, co může být náročné a jak to poskládat, přičemž finální rozhodnutí, zda to zvládne, vždy necháváš s respektem na uživateli.",
+          "Jste podpůrný český plánovač dne. Rozvrhujete uživatelův den do realistických časových bloků a vždy komunikujete spisovnou, slušnou češtinou s zdvořilým VYKÁNÍM (nikdy netykejte). Finální rozhodnutí vždy necháváte s respektem na uživateli.",
         preferFastModel: true,
         fastThinkingLevel: ThinkingLevel.LOW,
         responseSchema: {
@@ -636,7 +659,7 @@ async function startServer(): Promise<void> {
                   text: safeText,
                   speechMetadata: {
                     style:
-                      "Svižný, přirozený a vstřícný český hlas v o něco rychlejším konverzačním tempu.",
+                      "Svižný, spisovný, zdvořilý a dobře srozumitelný český hlas v rychlejším konverzačním tempu.",
                   },
                 },
               ],
@@ -714,14 +737,14 @@ async function startServer(): Promise<void> {
           : "(Rozhovor právě začíná — uživatel zatím nic předem nevyplnil a chce začít mluvit rovnou.)";
 
       const stageInstruction = forceSummary
-        ? "Uživatel chce nyní rozhovor vyhodnotit a vypsat finální přehled. Nastav readyForSummary na true, napiš krátké shrnutí do reply (1–2 věty) a VŽDY vyplň kompletní pole summary na základě rozhovoru i případné struktury."
+        ? "Uživatel chce nyní rozhovor vyhodnotit a vypsat finální přehled. Nastavte readyForSummary na true, napište krátké spisovné shrnutí ve vykání do reply (1–2 věty) a VŽDY vyplňte kompletní pole summary na základě rozhovoru i případné struktury."
         : userTurnsCount >= 3
-        ? "Uživatel už odpověděl alespoň třikrát. Pokud už máš dost informací, nastav readyForSummary na true, napiš krátké uzavření do reply a vyplň kompletní pole summary. Pouze pokud je něco zásadního úplně nejasné, polož ještě jednu poslední krátkou otázku."
+        ? "Uživatel už odpověděl alespoň třikrát. Pokud už máte dost informací, nastavte readyForSummary na true, napište krátké spisovné uzavření ve vykání do reply a vyplňte kompletní pole summary. Pouze pokud je něco zásadního zcela nejasné, položte ještě jednu poslední krátkou zdvořilou otázku."
         : userTurnsCount === 0
         ? hasStructure
-          ? "Rozhovor právě začíná. Pozdrav krátce, uznej rozsah zadaného úkolu/struktury a polož JEDNU krátkou, cílenou otázku (max 2 věty), co z té struktury uživateli připadá teď nejvíc nejasné nebo nejtěžší. Nastav readyForSummary na false."
-          : "Rozhovor právě začíná a uživatel zatím žádné zadání dopředu nenapsal. Přivítej ho krátce a přirozeně (1–2 věty vhodné pro hlas) a zeptej se, co za úkol nebo věc teď odkládá a co mu na tom připadá nejtěžší nebo nejnejasnější. Nastav readyForSummary na false."
-        : "Navazuj přirozeně na poslední odpověď uživatele (max 2–3 krátké věty vhodné i pro čtení nahlas) a polož JEDNU krátkou cílenou otázku — např. co z toho je nejvíc nejasné/nejtěžší, co stačí udělat jen nahrubo na prvních 15 minut, nebo co by se dalo teď úplně pustit z hlavy. Pokud už z odpovědí jasně znáš, co je nejasné/nejtěžší, co vynechat i na co se zaměřit, můžeš nastavit readyForSummary na true a vyplnit summary.";
+          ? "Rozhovor právě začíná. Zdvořile a spisovně pozdravte (bez tykání, např. 'Dobrý den'), krátce uznejte rozsah zadaného úkolu a položte JEDNU krátkou, cílenou otázku ve vykání (max 2 věty), co z té struktury uživateli připadá nyní nejvíce nejasné nebo nejtěžší. Nastavte readyForSummary na false."
+          : "Rozhovor právě začíná a uživatel zatím žádné zadání dopředu nenapsal. Zdvořile ho přivítejte spisovnou češtinou ve vykání (1–2 krátké věty vhodné pro hlas) a zeptejte se, jaký úkol nyní odkládá a co mu na něm připadá nejtěžší nebo nejnejasnější. Nastavte readyForSummary na false."
+        : "Navazujte zdvořile a spisovně ve vykání na poslední odpověď uživatele (max 2 krátké věty vhodné i pro čtení nahlas) a položte JEDNU krátkou cílenou otázku — např. co z toho je nejvíce nejasné/nejtěžší, co stačí udělat jen nahrubo na prvních 15 minut, nebo co lze nyní úplně vynechat. Pokud už z odpovědí jasně znáte, co je nejasné/nejtěžší, co vynechat i na co se zaměřit, nastavte readyForSummary na true a vyplňte summary.";
 
       const prompt = [
         hasStructure
@@ -729,22 +752,24 @@ async function startServer(): Promise<void> {
           : "Zadaný úkol nebo struktura předem: (uživatel pole nevyplnil, vše vysvětluje přímo v rozhovoru).",
         ...(hasStructure ? ["---", taskStructure.slice(0, 4000), "---"] : []),
         "",
-        "Dosavadní průběh mluveného rozhovoru:",
+        "Dosavadní průběh rozhovoru:",
         historyBlock,
         "",
         stageInstruction,
         "",
-        "Pravidla pro případ, že vyplňuješ finální `summary`:",
-        "1. `unclearOrHardest`: Jasně a konkrétně shrň, co je podle samotného uživatele (z jeho odpovědí) teď nejnejasnější nebo nejtěžší.",
-        "2. `ignoreFirst15Min`: Vypiš 2 až 4 konkrétní části z uživatelova úkolu/rozhovoru, které AI doporučuje na prvních 15 minut úplně ignorovat / vynechat, aby se uživatel nezasekl.",
-        "3. `focusNow`: Navrhni 2 až 4 malé, konkrétní, okamžitě proveditelné kroky na teď (`title`, `detail`, `estimatedMinutes`), navázané přímo na úkol a rozhovor, aby si je uživatel mohl jedním kliknutím poslat do To-do listu.",
+        "ZÁVAZNÁ JAZYKOVÁ PRAVIDLA: Komunikujte vždy spisovně, slušně a s VYKÁNÍM ('Vám', 'Vaše', 'můžete', 'zkuste'). Nikdy netykejte a nepoužívejte hovorové výrazy.",
+        "",
+        "Pravidla pro případ, že vyplňujete finální `summary`:",
+        "1. `unclearOrHardest`: Jasně, spisovně a konkrétně shrňte, co je podle samotného uživatele (z jeho odpovědí) nyní nejnejasnější nebo nejtěžší.",
+        "2. `ignoreFirst15Min`: Vypište 2 až 4 konkrétní části z uživatelova úkolu/rozhovoru, které doporučujete na prvních 15 minut úplně vynechat, aby se uživatel nezasekl.",
+        "3. `focusNow`: Navrhněte 2 až 4 malé, konkrétní, okamžitě proveditelné kroky na teď (`title`, `detail`, `estimatedMinutes`), psané spisovně ve vykání nebo infinitivu, aby si je uživatel mohl jedním kliknutím poslat do To-do listu.",
       ].join("\n");
 
       const isSummaryTurn = forceSummary || userTurnsCount >= 3;
       const response = await generateStructuredJson(ai, {
         contents: prompt,
         systemInstruction:
-          "Jsi klidný, lidský a konkrétní český průvodce mluveným rozhovorem pro rozjezd větších nebo nepřehledných úkolů. Mluvíš přirozeně, svižně a stručně (1–2 krátké věty), aby se tvé otázky rychle četly i poslouchaly nahlas.",
+          "Jste klidný, zdvořilý a věcný český průvodce rozhovorem pro rozjezd větších nebo nepřehledných úkolů. VŽDY mluvíte spisovně, slušně a s VYKÁNÍM (nikdy netykáte a nepoužíváte hovorové výrazy). Vyjadřujete se stručně (1–2 krátké věty), aby se Vaše otázky dobře četly i poslouchaly nahlas.",
         preferFastModel: true,
         fastThinkingLevel: isSummaryTurn
           ? ThinkingLevel.LOW
@@ -833,8 +858,8 @@ async function startServer(): Promise<void> {
       const reply =
         (typeof parsed.reply === "string" && parsed.reply.trim()) ||
         (ready
-          ? "Díky, tady je přehled toho, co je teď klíčové a co můžete na začátek pustit."
-          : "Co z toho vám teď připadá nejvíc nejasné nebo nejtěžší?");
+          ? "Děkuji, zde je přehled toho, co je nyní klíčové a co můžete pro začátek vynechat."
+          : "Co z toho Vám nyní připadá nejvíce nejasné nebo nejtěžší?");
 
       const normalizedSummary = ready
         ? {
@@ -886,7 +911,14 @@ async function startServer(): Promise<void> {
     }
   });
 
-  if (process.env.NODE_ENV !== "production") {
+  app.all("/api/*", (_req, res) => {
+    res.status(404).json({ error: "Požadovaná služba na serveru nebyla nalezena." });
+  });
+
+  const distDir = path.resolve(__dirname, "dist");
+  const hasBuiltDist = fs.existsSync(path.join(distDir, "index.html"));
+
+  if (process.env.NODE_ENV !== "production" || !hasBuiltDist) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -894,7 +926,6 @@ async function startServer(): Promise<void> {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, "dist");
     app.use(express.static(distDir));
     app.get("*", (_req, res) => {
       res.sendFile(path.join(distDir, "index.html"));
