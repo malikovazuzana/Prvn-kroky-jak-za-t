@@ -35,14 +35,23 @@ import {
 import {
   type ActiveTab,
   DEFAULT_TODO_COLOR,
+  type EnergyLevel,
+  type InterviewFocusItem,
+  type InterviewMessage,
+  type InterviewSession,
+  type InterviewSummary,
+  type MicroStep,
   type SavedResource,
   type SavedResourceItem,
+  type StarterSession,
   type TodoItem,
   getTodayDateString,
 } from "./types";
 
 const TODOS_STORAGE_KEY = "prvni-krok-todos-v1";
 const NOTES_STORAGE_KEY = "prvni-krok-notes-v1";
+const INTERVIEWS_STORAGE_KEY = "prvni-krok-interviews-v1";
+const STARTERS_STORAGE_KEY = "prvni-krok-starters-v1";
 
 function sanitizeDateStr(dateStr?: string): string {
   if (dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
@@ -63,6 +72,123 @@ function sanitizeColorStr(colorStr?: string): string {
     return colorStr;
   }
   return DEFAULT_TODO_COLOR;
+}
+
+function sanitizeEnergyLevel(value?: string): EnergyLevel {
+  if (value === "nízká" || value === "vysoká") return value;
+  return "střední";
+}
+
+function sanitizeInterviewMessages(raw: unknown): InterviewMessage[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(-120)
+    .filter(
+      (m): m is Record<string, unknown> =>
+        typeof m === "object" &&
+        m !== null &&
+        (m.role === "user" || m.role === "assistant") &&
+        typeof m.text === "string" &&
+        m.text.trim().length > 0
+    )
+    .map((m) => {
+      const steps = Array.isArray(m.steps)
+        ? m.steps
+            .slice(0, 6)
+            .filter(
+              (s): s is Record<string, unknown> =>
+                typeof s === "object" &&
+                s !== null &&
+                typeof s.title === "string" &&
+                s.title.trim().length > 0
+            )
+            .map(
+              (s): InterviewFocusItem => ({
+                title: String(s.title).trim().slice(0, 260),
+                detail:
+                  typeof s.detail === "string"
+                    ? s.detail.trim().slice(0, 600)
+                    : "",
+                estimatedMinutes:
+                  typeof s.estimatedMinutes === "string"
+                    ? s.estimatedMinutes.trim().slice(0, 40)
+                    : "5 min",
+              })
+            )
+        : undefined;
+      return {
+        role: m.role === "user" ? "user" : "assistant",
+        text: String(m.text).trim().slice(0, 2000),
+        ...(steps && steps.length > 0 ? { steps } : {}),
+      };
+    });
+}
+
+function sanitizeInterviewSummary(raw: unknown): InterviewSummary | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const unclearOrHardest =
+    typeof obj.unclearOrHardest === "string"
+      ? obj.unclearOrHardest.trim().slice(0, 600)
+      : "";
+  const ignoreFirst15Min = Array.isArray(obj.ignoreFirst15Min)
+    ? obj.ignoreFirst15Min
+        .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+        .slice(0, 10)
+        .map((s) => s.trim().slice(0, 250))
+    : [];
+  const focusNow = Array.isArray(obj.focusNow)
+    ? obj.focusNow
+        .filter(
+          (s): s is Record<string, unknown> =>
+            typeof s === "object" &&
+            s !== null &&
+            typeof s.title === "string" &&
+            s.title.trim().length > 0
+        )
+        .slice(0, 10)
+        .map((s) => ({
+          title: String(s.title).trim().slice(0, 260),
+          detail:
+            typeof s.detail === "string" ? s.detail.trim().slice(0, 600) : "",
+          estimatedMinutes:
+            typeof s.estimatedMinutes === "string"
+              ? s.estimatedMinutes.trim().slice(0, 40)
+              : "5 min",
+        }))
+    : [];
+
+  if (!unclearOrHardest && ignoreFirst15Min.length === 0 && focusNow.length === 0) {
+    return undefined;
+  }
+  return {
+    unclearOrHardest:
+      unclearOrHardest || "Potřeba najít první nejmenší záchytný bod.",
+    ignoreFirst15Min,
+    focusNow,
+  };
+}
+
+function sanitizeMicroSteps(raw: unknown): MicroStep[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(-150)
+    .filter(
+      (s): s is Record<string, unknown> =>
+        typeof s === "object" &&
+        s !== null &&
+        typeof s.title === "string" &&
+        s.title.trim().length > 0
+    )
+    .map((s) => ({
+      title: String(s.title).trim().slice(0, 300),
+      detail:
+        typeof s.detail === "string" ? s.detail.trim().slice(0, 600) : "",
+      estimatedMinutes:
+        typeof s.estimatedMinutes === "string"
+          ? s.estimatedMinutes.trim().slice(0, 40)
+          : "5 min",
+    }));
 }
 
 function loadLocalTodos(): TodoItem[] {
@@ -115,6 +241,93 @@ function loadLocalNotes(): SavedResource[] {
   }
 }
 
+function loadLocalInterviews(): InterviewSession[] {
+  try {
+    const raw = window.localStorage.getItem(INTERVIEWS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is Record<string, unknown> =>
+          typeof item === "object" &&
+          item !== null &&
+          typeof item.id === "string" &&
+          typeof item.title === "string"
+      )
+      .map((item) => ({
+        id: String(item.id),
+        title: String(item.title).trim().slice(0, 200) || "Rozhovor",
+        taskStructure:
+          typeof item.taskStructure === "string"
+            ? item.taskStructure.slice(0, 4000)
+            : "",
+        messages: sanitizeInterviewMessages(item.messages),
+        completed: Boolean(item.completed),
+        targetDate: sanitizeDateStr(
+          typeof item.targetDate === "string" ? item.targetDate : undefined
+        ),
+        summary: sanitizeInterviewSummary(item.summary),
+        createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now(),
+        updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : Date.now(),
+      }))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  } catch {
+    return [];
+  }
+}
+
+function loadLocalStarters(): StarterSession[] {
+  try {
+    const raw = window.localStorage.getItem(STARTERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is Record<string, unknown> =>
+          typeof item === "object" &&
+          item !== null &&
+          typeof item.id === "string" &&
+          typeof item.task === "string"
+      )
+      .map((item) => ({
+        id: String(item.id),
+        task: String(item.task).trim().slice(0, 1500),
+        availableTime:
+          typeof item.availableTime === "string" && item.availableTime.trim()
+            ? item.availableTime.trim().slice(0, 60)
+            : "20 min",
+        energy: sanitizeEnergyLevel(
+          typeof item.energy === "string" ? item.energy : undefined
+        ),
+        obstacle:
+          typeof item.obstacle === "string"
+            ? item.obstacle.trim().slice(0, 500)
+            : "",
+        encouragement:
+          typeof item.encouragement === "string"
+            ? item.encouragement.trim().slice(0, 500)
+            : "",
+        steps: sanitizeMicroSteps(item.steps),
+        round:
+          typeof item.round === "number" && item.round >= 1
+            ? Math.floor(item.round)
+            : 1,
+        targetDate: sanitizeDateStr(
+          typeof item.targetDate === "string" ? item.targetDate : undefined
+        ),
+        completed: Boolean(item.completed),
+        createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now(),
+        updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : Date.now(),
+      }))
+      .filter((s) => s.task.length > 0 && s.steps.length > 0)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  } catch {
+    return [];
+  }
+}
+
 function makeDocId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -130,8 +343,15 @@ export default function App() {
 
   const [localTodos, setLocalTodos] = useState<TodoItem[]>(loadLocalTodos);
   const [localNotes, setLocalNotes] = useState<SavedResource[]>(loadLocalNotes);
+  const [localInterviews, setLocalInterviews] =
+    useState<InterviewSession[]>(loadLocalInterviews);
+  const [localStarters, setLocalStarters] =
+    useState<StarterSession[]>(loadLocalStarters);
+
   const [cloudTodos, setCloudTodos] = useState<TodoItem[]>([]);
   const [cloudNotes, setCloudNotes] = useState<SavedResource[]>([]);
+  const [cloudInterviews, setCloudInterviews] = useState<InterviewSession[]>([]);
+  const [cloudStarters, setCloudStarters] = useState<StarterSession[]>([]);
   const [cloudError, setCloudError] = useState<string | null>(null);
 
   const reportCloudIssue = useCallback(
@@ -160,10 +380,41 @@ export default function App() {
     }
   }, [localNotes]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        INTERVIEWS_STORAGE_KEY,
+        JSON.stringify(localInterviews)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [localInterviews]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        STARTERS_STORAGE_KEY,
+        JSON.stringify(localStarters)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [localStarters]);
+
   const migrateGuestDataIfNeeded = useCallback(async (signedUser: User) => {
     const guestTodos = loadLocalTodos();
     const guestNotes = loadLocalNotes();
-    if (guestTodos.length === 0 && guestNotes.length === 0) return;
+    const guestInterviews = loadLocalInterviews();
+    const guestStarters = loadLocalStarters();
+    if (
+      guestTodos.length === 0 &&
+      guestNotes.length === 0 &&
+      guestInterviews.length === 0 &&
+      guestStarters.length === 0
+    ) {
+      return;
+    }
 
     const uid = signedUser.uid;
     try {
@@ -225,9 +476,57 @@ export default function App() {
         });
       }
 
+      for (const iv of guestInterviews.slice(0, 10)) {
+        const safeId =
+          iv.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100) ||
+          makeDocId("iv");
+        const ref = doc(db, "users", uid, "interviews", safeId);
+        const safeMessages = sanitizeInterviewMessages(iv.messages);
+        const payload: Record<string, unknown> = {
+          ownerId: uid,
+          title: (iv.title.trim() || "Rozhovor").slice(0, 200),
+          taskStructure: (iv.taskStructure || "").slice(0, 4000),
+          messages: safeMessages,
+          completed: Boolean(iv.completed),
+          targetDate: sanitizeDateStr(iv.targetDate),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        const safeSummary = sanitizeInterviewSummary(iv.summary);
+        if (safeSummary) {
+          payload.summary = safeSummary;
+        }
+        batch.set(ref, payload);
+      }
+
+      for (const st of guestStarters.slice(0, 10)) {
+        const safeSteps = sanitizeMicroSteps(st.steps);
+        if (safeSteps.length === 0 || !st.task.trim()) continue;
+        const safeId =
+          st.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100) ||
+          makeDocId("st");
+        const ref = doc(db, "users", uid, "starterSessions", safeId);
+        batch.set(ref, {
+          ownerId: uid,
+          task: st.task.trim().slice(0, 1500),
+          availableTime: (st.availableTime || "20 min").slice(0, 60),
+          energy: sanitizeEnergyLevel(st.energy),
+          obstacle: (st.obstacle || "").slice(0, 500),
+          encouragement: (st.encouragement || "").slice(0, 500),
+          steps: safeSteps,
+          round: Math.max(1, Math.floor(st.round || 1)),
+          targetDate: sanitizeDateStr(st.targetDate),
+          completed: Boolean(st.completed),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
       await batch.commit();
       setLocalTodos([]);
       setLocalNotes([]);
+      setLocalInterviews([]);
+      setLocalStarters([]);
     } catch (error) {
       reportCloudIssue(error, OperationType.WRITE, `users/${uid}/migration`);
     }
@@ -255,6 +554,8 @@ export default function App() {
       } else {
         setCloudTodos([]);
         setCloudNotes([]);
+        setCloudInterviews([]);
+        setCloudStarters([]);
       }
     });
     return unsubscribe;
@@ -359,8 +660,120 @@ export default function App() {
     return unsubscribe;
   }, [authReady, uid, reportCloudIssue]);
 
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const interviewsPath = `users/${uid}/interviews`;
+    const interviewsQuery = query(
+      collection(db, "users", uid, "interviews"),
+      where("ownerId", "==", uid),
+      limit(20)
+    );
+
+    const unsubscribe = onSnapshot(
+      interviewsQuery,
+      (snapshot) => {
+        const items: InterviewSession[] = snapshot.docs
+          .map((docSnap): InterviewSession => {
+            const d = docSnap.data();
+            const createdMillis =
+              typeof d.createdAt?.toMillis === "function"
+                ? d.createdAt.toMillis()
+                : Date.now();
+            const updatedMillis =
+              typeof d.updatedAt?.toMillis === "function"
+                ? d.updatedAt.toMillis()
+                : createdMillis;
+            return {
+              id: docSnap.id,
+              title: typeof d.title === "string" ? d.title : "Rozhovor",
+              taskStructure:
+                typeof d.taskStructure === "string" ? d.taskStructure : "",
+              messages: sanitizeInterviewMessages(d.messages),
+              completed: Boolean(d.completed),
+              targetDate: sanitizeDateStr(
+                typeof d.targetDate === "string" ? d.targetDate : undefined
+              ),
+              summary: sanitizeInterviewSummary(d.summary),
+              createdAt: createdMillis,
+              updatedAt: updatedMillis,
+            };
+          })
+          .sort((a, b) => b.updatedAt - a.updatedAt);
+        setCloudInterviews(items);
+      },
+      (error) => {
+        reportCloudIssue(error, OperationType.LIST, interviewsPath);
+      }
+    );
+
+    return unsubscribe;
+  }, [authReady, uid, reportCloudIssue]);
+
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const startersPath = `users/${uid}/starterSessions`;
+    const startersQuery = query(
+      collection(db, "users", uid, "starterSessions"),
+      where("ownerId", "==", uid),
+      limit(20)
+    );
+
+    const unsubscribe = onSnapshot(
+      startersQuery,
+      (snapshot) => {
+        const items: StarterSession[] = snapshot.docs
+          .map((docSnap): StarterSession => {
+            const d = docSnap.data();
+            const createdMillis =
+              typeof d.createdAt?.toMillis === "function"
+                ? d.createdAt.toMillis()
+                : Date.now();
+            const updatedMillis =
+              typeof d.updatedAt?.toMillis === "function"
+                ? d.updatedAt.toMillis()
+                : createdMillis;
+            return {
+              id: docSnap.id,
+              task: typeof d.task === "string" ? d.task : "",
+              availableTime:
+                typeof d.availableTime === "string"
+                  ? d.availableTime
+                  : "20 min",
+              energy: sanitizeEnergyLevel(
+                typeof d.energy === "string" ? d.energy : undefined
+              ),
+              obstacle: typeof d.obstacle === "string" ? d.obstacle : "",
+              encouragement:
+                typeof d.encouragement === "string" ? d.encouragement : "",
+              steps: sanitizeMicroSteps(d.steps),
+              round:
+                typeof d.round === "number" && d.round >= 1
+                  ? Math.floor(d.round)
+                  : 1,
+              targetDate: sanitizeDateStr(
+                typeof d.targetDate === "string" ? d.targetDate : undefined
+              ),
+              completed: Boolean(d.completed),
+              createdAt: createdMillis,
+              updatedAt: updatedMillis,
+            };
+          })
+          .filter((s) => s.task.length > 0 && s.steps.length > 0)
+          .sort((a, b) => b.updatedAt - a.updatedAt);
+        setCloudStarters(items);
+      },
+      (error) => {
+        reportCloudIssue(error, OperationType.LIST, startersPath);
+      }
+    );
+
+    return unsubscribe;
+  }, [authReady, uid, reportCloudIssue]);
+
   const todos = uid ? cloudTodos : localTodos;
   const notes = uid ? cloudNotes : localNotes;
+  const interviews = uid ? cloudInterviews : localInterviews;
+  const starterSessions = uid ? cloudStarters : localStarters;
 
   const handleAddTodo = async (
     text: string,
@@ -617,6 +1030,206 @@ export default function App() {
     setLocalNotes((prev) => prev.filter((item) => item.id !== id));
   };
 
+  const handleSaveInterviewSession = async (sessionInput: {
+    id?: string;
+    title: string;
+    taskStructure: string;
+    messages: InterviewMessage[];
+    completed: boolean;
+    targetDate: string;
+    summary?: InterviewSummary;
+  }): Promise<string> => {
+    const safeId =
+      sessionInput.id
+        ?.replace(/[^a-zA-Z0-9_-]/g, "")
+        .slice(0, 100) || makeDocId("iv");
+    const safeTitle = (sessionInput.title.trim() || "Rozhovor").slice(0, 200);
+    const safeStructure = (sessionInput.taskStructure || "").slice(0, 4000);
+    const safeMessages = sanitizeInterviewMessages(sessionInput.messages);
+    const safeDate = sanitizeDateStr(sessionInput.targetDate);
+    const safeSummary = sanitizeInterviewSummary(sessionInput.summary);
+
+    if (uid) {
+      const path = `users/${uid}/interviews/${safeId}`;
+      const existsInCloud = cloudInterviews.some((s) => s.id === safeId);
+      const updatePayload: Record<string, unknown> = {
+        title: safeTitle,
+        taskStructure: safeStructure,
+        messages: safeMessages,
+        completed: Boolean(sessionInput.completed),
+        targetDate: safeDate,
+        updatedAt: serverTimestamp(),
+      };
+      if (safeSummary) {
+        updatePayload.summary = safeSummary;
+      }
+
+      try {
+        await ensureUserProfile(
+          uid,
+          user?.displayName || user?.email?.split("@")[0] || "Uživatel"
+        );
+        if (existsInCloud) {
+          await updateDoc(doc(db, "users", uid, "interviews", safeId), updatePayload);
+        } else {
+          await setDoc(doc(db, "users", uid, "interviews", safeId), {
+            ownerId: uid,
+            ...updatePayload,
+            createdAt: serverTimestamp(),
+          });
+        }
+        setCloudError(null);
+      } catch (error) {
+        reportCloudIssue(
+          error,
+          existsInCloud ? OperationType.UPDATE : OperationType.CREATE,
+          path
+        );
+      }
+      return safeId;
+    }
+
+    const now = Date.now();
+    setLocalInterviews((prev) => {
+      const existing = prev.find((s) => s.id === safeId);
+      const updated: InterviewSession = {
+        id: safeId,
+        title: safeTitle,
+        taskStructure: safeStructure,
+        messages: safeMessages,
+        completed: Boolean(sessionInput.completed),
+        targetDate: safeDate,
+        ...(safeSummary ? { summary: safeSummary } : {}),
+        createdAt: existing ? existing.createdAt : now,
+        updatedAt: now,
+      };
+      return [updated, ...prev.filter((s) => s.id !== safeId)].slice(0, 20);
+    });
+    return safeId;
+  };
+
+  const handleDeleteInterviewSession = async (id: string) => {
+    if (uid) {
+      const path = `users/${uid}/interviews/${id}`;
+      try {
+        await deleteDoc(doc(db, "users", uid, "interviews", id));
+      } catch (error) {
+        reportCloudIssue(error, OperationType.DELETE, path);
+      }
+      return;
+    }
+    setLocalInterviews((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleSaveStarterSession = async (sessionInput: {
+    id?: string;
+    task: string;
+    availableTime: string;
+    energy: EnergyLevel;
+    obstacle: string;
+    encouragement: string;
+    steps: MicroStep[];
+    round: number;
+    targetDate: string;
+    completed: boolean;
+  }): Promise<string> => {
+    const safeSteps = sanitizeMicroSteps(sessionInput.steps);
+    const safeTask = sessionInput.task.trim().slice(0, 1500);
+    if (!safeTask || safeSteps.length === 0) {
+      return sessionInput.id || makeDocId("st");
+    }
+
+    const safeId =
+      sessionInput.id
+        ?.replace(/[^a-zA-Z0-9_-]/g, "")
+        .slice(0, 100) || makeDocId("st");
+    const safeTime =
+      sessionInput.availableTime.trim().slice(0, 60) || "20 min";
+    const safeEnergy = sanitizeEnergyLevel(sessionInput.energy);
+    const safeObstacle = sessionInput.obstacle.trim().slice(0, 500);
+    const safeEncouragement = sessionInput.encouragement.trim().slice(0, 500);
+    const safeRound = Math.max(1, Math.floor(sessionInput.round || 1));
+    const safeDate = sanitizeDateStr(sessionInput.targetDate);
+
+    if (uid) {
+      const path = `users/${uid}/starterSessions/${safeId}`;
+      const existsInCloud = cloudStarters.some((s) => s.id === safeId);
+      const updatePayload: Record<string, unknown> = {
+        task: safeTask,
+        availableTime: safeTime,
+        energy: safeEnergy,
+        obstacle: safeObstacle,
+        encouragement: safeEncouragement,
+        steps: safeSteps,
+        round: safeRound,
+        targetDate: safeDate,
+        completed: Boolean(sessionInput.completed),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await ensureUserProfile(
+          uid,
+          user?.displayName || user?.email?.split("@")[0] || "Uživatel"
+        );
+        if (existsInCloud) {
+          await updateDoc(
+            doc(db, "users", uid, "starterSessions", safeId),
+            updatePayload
+          );
+        } else {
+          await setDoc(doc(db, "users", uid, "starterSessions", safeId), {
+            ownerId: uid,
+            ...updatePayload,
+            createdAt: serverTimestamp(),
+          });
+        }
+        setCloudError(null);
+      } catch (error) {
+        reportCloudIssue(
+          error,
+          existsInCloud ? OperationType.UPDATE : OperationType.CREATE,
+          path
+        );
+      }
+      return safeId;
+    }
+
+    const now = Date.now();
+    setLocalStarters((prev) => {
+      const existing = prev.find((s) => s.id === safeId);
+      const updated: StarterSession = {
+        id: safeId,
+        task: safeTask,
+        availableTime: safeTime,
+        energy: safeEnergy,
+        obstacle: safeObstacle,
+        encouragement: safeEncouragement,
+        steps: safeSteps,
+        round: safeRound,
+        targetDate: safeDate,
+        completed: Boolean(sessionInput.completed),
+        createdAt: existing ? existing.createdAt : now,
+        updatedAt: now,
+      };
+      return [updated, ...prev.filter((s) => s.id !== safeId)].slice(0, 20);
+    });
+    return safeId;
+  };
+
+  const handleDeleteStarterSession = async (id: string) => {
+    if (uid) {
+      const path = `users/${uid}/starterSessions/${id}`;
+      try {
+        await deleteDoc(doc(db, "users", uid, "starterSessions", id));
+      } catch (error) {
+        reportCloudIssue(error, OperationType.DELETE, path);
+      }
+      return;
+    }
+    setLocalStarters((prev) => prev.filter((item) => item.id !== id));
+  };
+
   const handleContinueWithTask = (taskTitle?: string) => {
     if (taskTitle) {
       setPrefillTask(taskTitle);
@@ -826,15 +1439,15 @@ export default function App() {
                   onClick={() => setAuthModalOpen(true)}
                   className="px-2.5 py-1 rounded-md bg-[#D5ECE2] hover:bg-[#C3E4D6] font-medium text-[#113D30] transition-colors"
                 >
-                  Přihlásit přes Google pro trvalé uložení
+                  Přihlásit přes Google pro uložení přes více dní
                 </button>
               </p>
             )}
 
             {authReady && user && (
               <p className="text-xs text-[#175B46] font-medium">
-                Přihlášený účet ({userLabel}) · To-do kalendář i podklady se
-                průběžně ukládají
+                Přihlášený účet ({userLabel}) · Rozhovory, kroky i To-do
+                kalendář se ukládají pro pokračování přes více dní
               </p>
             )}
           </div>
@@ -931,14 +1544,21 @@ export default function App() {
         {activeTab === "starter" && (
           <TaskStarterTab
             todos={todos}
+            starterSessions={starterSessions}
+            isSignedIn={Boolean(user)}
             prefillTask={prefillTask}
             onClearPrefill={() => setPrefillTask(null)}
+            onSaveStarterSession={handleSaveStarterSession}
+            onDeleteStarterSession={(id) =>
+              void handleDeleteStarterSession(id)
+            }
             onAddTodo={(text, source, meta, dueDate) =>
               void handleAddTodo(text, source, meta, dueDate)
             }
             onSaveNote={(note) => void handleSaveNote(note)}
             onGoToTodo={() => setActiveTab("todo")}
             onGoToNotes={() => setActiveTab("notes")}
+            onOpenAuth={() => setAuthModalOpen(true)}
           />
         )}
 
@@ -984,12 +1604,17 @@ export default function App() {
         {activeTab === "interview" && (
           <VoiceInterviewTab
             todos={todos}
+            interviews={interviews}
+            isSignedIn={Boolean(user)}
+            onSaveInterview={handleSaveInterviewSession}
+            onDeleteInterview={(id) => void handleDeleteInterviewSession(id)}
             onAddTodo={(text, source, meta, dueDate, time, color) =>
               void handleAddTodo(text, source, meta, dueDate, time, color)
             }
             onSaveNote={(note) => void handleSaveNote(note)}
             onGoToTodo={() => setActiveTab("todo")}
             onGoToNotes={() => setActiveTab("notes")}
+            onOpenAuth={() => setAuthModalOpen(true)}
           />
         )}
 

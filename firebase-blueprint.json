@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Základní profil přihlášeného uživatele aplikace První krok.",
+      "description": "Základní profil přihlášeného uživatele aplikace První kroky.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -149,6 +149,136 @@
         }
       },
       "required": ["ownerId", "kind", "title", "summary", "context", "items", "createdAt", "updatedAt"]
+    },
+    "InterviewSession": {
+      "title": "InterviewSession",
+      "description": "Rozpracovaný nebo dokončený rozhovor s AI průvodcem pro postupné plnění úkolu přes více dní.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID vlastníka rozhovoru."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Název úkolu / rozhovoru."
+        },
+        "taskStructure": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 4000,
+          "description": "Zadaná osnova nebo popis úkolu."
+        },
+        "messages": {
+          "type": "array",
+          "description": "Historie zpráv a mini-kroků v rozhovoru (maximálně 120 zpráv)."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Zda byl rozhovor označen jako ukončený/shrnutý."
+        },
+        "targetDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Cílové datum kalendáře (YYYY-MM-DD)."
+        },
+        "summary": {
+          "type": "object",
+          "description": "Volitelné závěrečné shrnutí rozhovoru."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Čas založení rozhovoru."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Čas poslední změny v rozhovoru."
+        }
+      },
+      "required": ["ownerId", "title", "taskStructure", "messages", "completed", "targetDate", "createdAt", "updatedAt"]
+    },
+    "StarterSession": {
+      "title": "StarterSession",
+      "description": "Rozpracovaný úkol ze záložky Pomoc se začátkem úkolu pro plynulé pokračování přes více dní.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID vlastníka rozpracovaného úkolu."
+        },
+        "task": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500,
+          "description": "Název nebo popis úkolu."
+        },
+        "availableTime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Úvodní čas na rozjezd."
+        },
+        "energy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Úroveň energie."
+        },
+        "obstacle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Hlavní překážka."
+        },
+        "encouragement": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Poslední povzbuzení od AI."
+        },
+        "steps": {
+          "type": "array",
+          "description": "Všechny dosud vygenerované mini-kroky (maximálně 150 položek)."
+        },
+        "round": {
+          "type": "integer",
+          "description": "Počet kol / sad kroků."
+        },
+        "targetDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Cílové datum pro To-do kalendář."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Zda uživatel úkol dokončil."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Čas vytvoření."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Čas poslední úpravy."
+        }
+      },
+      "required": ["ownerId", "task", "availableTime", "energy", "obstacle", "encouragement", "steps", "round", "targetDate", "completed", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -163,6 +293,14 @@
     "/users/{userId}/notes/{noteId}": {
       "schema": { "$ref": "#/entities/SavedResource" },
       "description": "Uložené podklady (vygenerované mikro-kroky a vyhodnocení denního plánu)."
+    },
+    "/users/{userId}/interviews/{interviewId}": {
+      "schema": { "$ref": "#/entities/InterviewSession" },
+      "description": "Rozpracované rozhovory s AI ukládané k účtu pro pokračování i v dalších dnech."
+    },
+    "/users/{userId}/starterSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/StarterSession" },
+      "description": "Rozpracované postupy ze záložky Pomoc se začátkem úkolu ukládané přes více dní."
     }
   }
 }

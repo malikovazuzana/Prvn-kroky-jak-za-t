@@ -85,6 +85,64 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidInterviewSession(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'taskStructure', 'messages', 'completed', 'targetDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'taskStructure', 'messages', 'completed', 'targetDate', 'summary', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && data.taskStructure is string
+        && data.taskStructure.size() <= 4000
+        && data.messages is list
+        && data.messages.size() <= 120
+        && (data.messages.size() == 0 || data.messages[0] is map)
+        && data.completed is bool
+        && data.targetDate is string
+        && data.targetDate.size() == 10
+        && data.targetDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && (!('summary' in data) || data.summary is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStarterSession(data, userId) {
+      return data.keys().hasAll(['ownerId', 'task', 'availableTime', 'energy', 'obstacle', 'encouragement', 'steps', 'round', 'targetDate', 'completed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'task', 'availableTime', 'energy', 'obstacle', 'encouragement', 'steps', 'round', 'targetDate', 'completed', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.task is string
+        && data.task.size() >= 1
+        && data.task.size() <= 1500
+        && data.availableTime is string
+        && data.availableTime.size() >= 1
+        && data.availableTime.size() <= 60
+        && data.energy is string
+        && data.energy.size() >= 1
+        && data.energy.size() <= 40
+        && data.obstacle is string
+        && data.obstacle.size() <= 500
+        && data.encouragement is string
+        && data.encouragement.size() <= 500
+        && data.steps is list
+        && data.steps.size() >= 1
+        && data.steps.size() <= 150
+        && data.steps[0] is map
+        && data.round is int
+        && data.round >= 1
+        && data.targetDate is string
+        && data.targetDate.size() == 10
+        && data.targetDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.completed is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -150,6 +208,56 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid
           && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'context', 'items', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(noteId);
+      }
+
+      match /interviews/{interviewId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(interviewId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(interviewId)
+          && isValidInterviewSession(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(interviewId)
+          && isValidInterviewSession(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'taskStructure', 'messages', 'completed', 'targetDate', 'summary', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(interviewId);
+      }
+
+      match /starterSessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(sessionId)
+          && isValidStarterSession(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(sessionId)
+          && isValidStarterSession(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['task', 'availableTime', 'energy', 'obstacle', 'encouragement', 'steps', 'round', 'targetDate', 'completed', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(sessionId);
       }
     }
   }

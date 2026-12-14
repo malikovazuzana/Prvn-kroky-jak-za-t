@@ -21,7 +21,7 @@ export function simulateTodoCreateAllowed(
 
   const keys = Object.keys(payload);
   const required = ["ownerId", "text", "completed", "createdAt", "updatedAt"];
-  const allowed = [...required, "sourceTask", "meta"];
+  const allowed = [...required, "sourceTask", "meta", "dueDate", "time", "color"];
   if (!required.every((k) => keys.includes(k))) return false;
   if (!keys.every((k) => allowed.includes(k))) return false;
   if (payload.ownerId !== ctx.authUid) return false;
@@ -29,6 +29,46 @@ export function simulateTodoCreateAllowed(
     return false;
   }
   if (typeof payload.completed !== "boolean") return false;
+  if (payload.createdAt !== "SERVER_TIME" || payload.updatedAt !== "SERVER_TIME") {
+    return false;
+  }
+  return true;
+}
+
+export function simulateInterviewCreateAllowed(
+  ctx: RuleEvalContext,
+  payload: Record<string, unknown>
+): boolean {
+  if (!ctx.authUid || ctx.authUid !== ctx.pathUserId) return false;
+  if (!VALID_ID_RE.test(ctx.pathUserId) || !VALID_ID_RE.test(ctx.docId)) return false;
+  if (ctx.pathUserId.length > 128 || ctx.docId.length > 128) return false;
+
+  const keys = Object.keys(payload);
+  const required = [
+    "ownerId",
+    "title",
+    "taskStructure",
+    "messages",
+    "completed",
+    "targetDate",
+    "createdAt",
+    "updatedAt",
+  ];
+  const allowed = [...required, "summary"];
+  if (!required.every((k) => keys.includes(k))) return false;
+  if (!keys.every((k) => allowed.includes(k))) return false;
+  if (payload.ownerId !== ctx.authUid) return false;
+  if (typeof payload.title !== "string" || payload.title.length < 1 || payload.title.length > 200) {
+    return false;
+  }
+  if (typeof payload.taskStructure !== "string" || payload.taskStructure.length > 4000) {
+    return false;
+  }
+  if (!Array.isArray(payload.messages) || payload.messages.length > 120) return false;
+  if (typeof payload.completed !== "boolean") return false;
+  if (typeof payload.targetDate !== "string" || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(payload.targetDate)) {
+    return false;
+  }
   if (payload.createdAt !== "SERVER_TIME" || payload.updatedAt !== "SERVER_TIME") {
     return false;
   }

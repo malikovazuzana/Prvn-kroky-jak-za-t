@@ -20,26 +20,41 @@ export async function postApiJson<T>(
     });
   };
 
-  let response: Response;
-  try {
-    response = await attempt();
-    if (
-      response.status === 502 ||
-      response.status === 503 ||
-      response.status === 504
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 650));
-      response = await attempt();
-    }
-  } catch {
-    await new Promise((resolve) => setTimeout(resolve, 650));
+  const retryDelays = [700, 1500, 2600];
+  let response: Response | null = null;
+  let lastNetworkError: unknown = null;
+
+  for (let i = 0; i <= retryDelays.length; i++) {
     try {
-      response = await attempt();
-    } catch {
-      throw new Error(
-        "Nepodařilo se spojit se serverem. Zkontrolujte prosím připojení k internetu nebo obnovte stránku."
-      );
+      const res = await attempt();
+      response = res;
+      if (
+        res.status === 429 ||
+        res.status === 500 ||
+        res.status === 502 ||
+        res.status === 503 ||
+        res.status === 504
+      ) {
+        if (i < retryDelays.length) {
+          await new Promise((resolve) => setTimeout(resolve, retryDelays[i]));
+          continue;
+        }
+      }
+      break;
+    } catch (err) {
+      lastNetworkError = err;
+      if (i < retryDelays.length) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelays[i]));
+        continue;
+      }
     }
+  }
+
+  if (!response) {
+    console.error("[API network failure]", lastNetworkError);
+    throw new Error(
+      "Nepodařilo se spojit se serverem. Zkontrolujte prosím připojení k internetu a zkuste to znovu."
+    );
   }
 
   const rawText = await response.text();
@@ -69,7 +84,7 @@ export async function postApiJson<T>(
         "Přístup k serveru vypršel nebo není autorizovaný. Obnovte prosím stránku."
       );
     }
-    throw new Error(`${fallbackErrorMessage} (HTTP ${response.status})`);
+    throw new Error(fallbackErrorMessage);
   }
 
   if (parsed === null) {
@@ -86,7 +101,7 @@ export async function postApiJson<T>(
       trimmedRaw.startsWith("<")
     ) {
       throw new Error(
-        "Spojení s aplikací bylo přerušeno (server vrátil stránku místo dat). Obnovte prosím stránku prohlížeče a zkuste to znovu."
+        "Spojení s aplikací bylo přerušeno. Obnovte prosím stránku prohlížeče a zkuste to znovu."
       );
     }
     throw new Error(

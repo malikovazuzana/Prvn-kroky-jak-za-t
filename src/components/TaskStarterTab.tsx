@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowRight, Check, Loader2, Plus, RotateCcw } from "lucide-react";
+import { ArrowRight, Check, Loader2, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { postApiJson } from "../lib/api";
 import {
   type AvailableTime,
   type EnergyLevel,
   type MicroStep,
   type SavedResourceItem,
+  type StarterSession,
   type StepsResponse,
   type TodoItem,
   getTodayDateString,
@@ -13,8 +14,23 @@ import {
 
 interface TaskStarterTabProps {
   todos: TodoItem[];
+  starterSessions: StarterSession[];
+  isSignedIn: boolean;
   prefillTask: string | null;
   onClearPrefill: () => void;
+  onSaveStarterSession: (session: {
+    id?: string;
+    task: string;
+    availableTime: string;
+    energy: EnergyLevel;
+    obstacle: string;
+    encouragement: string;
+    steps: MicroStep[];
+    round: number;
+    targetDate: string;
+    completed: boolean;
+  }) => Promise<string>;
+  onDeleteStarterSession: (id: string) => void;
   onAddTodo: (
     text: string,
     sourceTask?: string,
@@ -30,6 +46,7 @@ interface TaskStarterTabProps {
   }) => void;
   onGoToTodo: () => void;
   onGoToNotes: () => void;
+  onOpenAuth: () => void;
 }
 
 const TIME_OPTIONS: AvailableTime[] = [
@@ -80,13 +97,19 @@ function formatCustomDuration(hhmm: string): string {
 
 export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
   todos,
+  starterSessions,
+  isSignedIn,
   prefillTask,
   onClearPrefill,
+  onSaveStarterSession,
+  onDeleteStarterSession,
   onAddTodo,
   onSaveNote,
   onGoToTodo,
   onGoToNotes,
+  onOpenAuth,
 }) => {
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [task, setTask] = useState("");
   const [availableTime, setAvailableTime] = useState<AvailableTime>("20 min");
   const [isCustomTime, setIsCustomTime] = useState(false);
@@ -109,9 +132,31 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
   const [stepRound, setStepRound] = useState(1);
 
   const taskInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const hasUserInteractedRef = useRef(false);
+
+  const loadStarterSession = (session: StarterSession) => {
+    setActiveSessionId(session.id);
+    setTask(session.task);
+    setLastTaskLabel(session.task);
+    setLastTimeLabel(session.availableTime);
+    setLastEnergyLabel(session.energy);
+    setEnergy(session.energy);
+    setStepHistory(session.steps);
+    setStepRound(Math.max(1, session.round || 1));
+    setTargetDate(session.targetDate || getTodayDateString());
+    setResult({
+      encouragement:
+        session.encouragement ||
+        "Pokračujte plynule dalšími kroky směrem k dokončení úkolu.",
+      steps: session.steps.slice(-3),
+    });
+    setError(null);
+  };
 
   useEffect(() => {
     if (prefillTask) {
+      hasUserInteractedRef.current = true;
+      setActiveSessionId(null);
       setTask(prefillTask);
       setResult(null);
       setStepHistory([]);
@@ -123,6 +168,19 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
       }, 40);
     }
   }, [prefillTask, onClearPrefill]);
+
+  useEffect(() => {
+    if (
+      !hasUserInteractedRef.current &&
+      !prefillTask &&
+      activeSessionId === null &&
+      !result &&
+      !task.trim() &&
+      starterSessions.length > 0
+    ) {
+      loadStarterSession(starterSessions[0]);
+    }
+  }, [starterSessions, prefillTask, activeSessionId, result, task]);
 
   const effectiveTime = isCustomTime
     ? formatCustomDuration(customTime)
@@ -138,6 +196,7 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
   };
 
   const requestSteps = async (previousSteps?: string[], taskOverride?: string) => {
+    hasUserInteractedRef.current = true;
     const trimmedTask = (taskOverride ?? task).trim();
     if (!trimmedTask) {
       setError("Napište prosím nejprve úkol, který odkládáte.");
@@ -158,7 +217,7 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
           obstacle: effectiveObstacle,
           previousSteps,
         },
-        "Nepodařilo se navrhnout kroky. Zkuste to prosím znovu."
+        "Nepodařilo se právě získat odpověď od AI. Klikněte prosím znovu — Váš postup zůstává uložený."
       );
 
       const newSteps = Array.isArray(data.steps) ? data.steps : [];
@@ -169,10 +228,9 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
       };
 
       const nextRound = isFollowUp ? stepRound + 1 : 1;
+      const nextHistory = isFollowUp ? [...stepHistory, ...newSteps] : [...newSteps];
       setResult(typed);
-      setStepHistory((prev) =>
-        isFollowUp ? [...prev, ...newSteps] : [...newSteps]
-      );
+      setStepHistory(nextHistory);
       setLastTaskLabel(trimmedTask);
       setLastTimeLabel(effectiveTime);
       setLastEnergyLabel(energy);
@@ -195,6 +253,21 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
             detail: s.detail,
             extra: s.estimatedMinutes,
           })),
+        });
+
+        void onSaveStarterSession({
+          id: isFollowUp ? activeSessionId ?? undefined : undefined,
+          task: trimmedTask,
+          availableTime: effectiveTime,
+          energy,
+          obstacle: effectiveObstacle,
+          encouragement: typed.encouragement,
+          steps: nextHistory,
+          round: nextRound,
+          targetDate,
+          completed: false,
+        }).then((savedId) => {
+          setActiveSessionId(savedId);
         });
       }
     } catch (err) {
@@ -222,6 +295,8 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
   };
 
   const handleContinueNextTask = () => {
+    hasUserInteractedRef.current = true;
+    setActiveSessionId(null);
     setTask("");
     setResult(null);
     setStepHistory([]);
@@ -270,9 +345,104 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
   const stepStartOffset = priorSteps.length;
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-      <section
-        aria-labelledby="starter-form-heading"
+    <div className="space-y-6">
+      {(starterSessions.length > 0 || !isSignedIn) && (
+        <section
+          aria-label="Rozpracované úkoly přes více dní"
+          className="bg-[#E7F4EE] border border-[#C7E2D6] rounded-xl px-5 py-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <p className="text-xs font-semibold text-[#0E2B22]">
+                {starterSessions.length > 0
+                  ? `Rozpracované úkoly (${starterSessions.length})`
+                  : "Postupné dokončování úkolů přes více dní"}
+              </p>
+              <p className="text-[11px] text-[#355A4E]">
+                {isSignedIn
+                  ? "Všechny vygenerované kroky se automaticky ukládají k účtu — kdykoli můžete navázat dalším kolem."
+                  : "Postup se ukládá v prohlížeči. Přihlaste se přes Google, pokud chcete pokračovat i další dny z jiného zařízení."}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {!isSignedIn && (
+                <button
+                  type="button"
+                  onClick={onOpenAuth}
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-xs font-semibold text-[#113D30] hover:bg-[#C3E4D6] transition-colors whitespace-nowrap"
+                >
+                  Přihlásit přes Google
+                </button>
+              )}
+
+              {(result || activeSessionId !== null) && (
+                <button
+                  type="button"
+                  onClick={handleContinueNextTask}
+                  disabled={loading}
+                  className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-xs font-semibold text-[#0A2B21] hover:bg-[#8ED3B8] transition-colors whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>+ Nový úkol</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {starterSessions.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {starterSessions.map((session) => {
+                const isSelected = session.id === activeSessionId;
+                return (
+                  <div
+                    key={session.id}
+                    className={`inline-flex items-center gap-1 rounded-lg border text-xs transition-colors ${
+                      isSelected
+                        ? "bg-[#A4DEC7] border-[#6EBCA0] text-[#0A2B21] font-semibold"
+                        : "bg-[#F5FBF8] border-[#BBDCD0] text-[#174838] hover:bg-[#DCEEE6]"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        hasUserInteractedRef.current = true;
+                        loadStarterSession(session);
+                      }}
+                      className="px-3 py-1.5 text-left flex items-center gap-2"
+                    >
+                      <span className="max-w-[200px] truncate">
+                        {session.task}
+                      </span>
+                      <span className="text-[11px] opacity-75 tabular-nums whitespace-nowrap">
+                        {session.steps.length} kroků
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeleteStarterSession(session.id);
+                        if (activeSessionId === session.id) {
+                          handleContinueNextTask();
+                        }
+                      }}
+                      title="Smazat rozpracovaný úkol"
+                      aria-label={`Smazat úkol ${session.task}`}
+                      className="pr-2.5 pl-1 py-1.5 text-[#3D6B5B] hover:text-red-700 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <section
+          aria-labelledby="starter-form-heading"
         className="lg:col-span-6 bg-[#E7F4EE] border border-[#C7E2D6] rounded-xl p-6 sm:p-8"
       >
         <div className="mb-6">
@@ -769,7 +939,8 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
             </div>
           </div>
         )}
-      </section>
+        </section>
+      </div>
     </div>
   );
 };

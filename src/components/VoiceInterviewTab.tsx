@@ -2,7 +2,10 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   Check,
+  CheckCircle2,
+  Circle,
   Loader2,
+  MessageSquarePlus,
   Mic,
   MicOff,
   Plus,
@@ -10,6 +13,7 @@ import {
   Send,
   Sparkles,
   Square,
+  Trash2,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -19,6 +23,7 @@ import {
   type InterviewApiResponse,
   type InterviewFocusItem,
   type InterviewMessage,
+  type InterviewSession,
   type InterviewSummary,
   type SavedResourceItem,
   type TodoItem,
@@ -27,6 +32,18 @@ import {
 
 interface VoiceInterviewTabProps {
   todos: TodoItem[];
+  interviews: InterviewSession[];
+  isSignedIn: boolean;
+  onSaveInterview: (session: {
+    id?: string;
+    title: string;
+    taskStructure: string;
+    messages: InterviewMessage[];
+    completed: boolean;
+    targetDate: string;
+    summary?: InterviewSummary;
+  }) => Promise<string>;
+  onDeleteInterview: (id: string) => void;
   onAddTodo: (
     text: string,
     sourceTask?: string,
@@ -44,6 +61,7 @@ interface VoiceInterviewTabProps {
   }) => void;
   onGoToTodo: () => void;
   onGoToNotes: () => void;
+  onOpenAuth: () => void;
 }
 
 const STRUCTURE_EXAMPLES = [
@@ -57,7 +75,7 @@ const STRUCTURE_EXAMPLES = [
   },
   {
     label: "Prezentace do školy",
-    text: "Prezentace do školy:\n1. Úvod – představení tématu\n2. Cíl – na co se zaměříme\n3. Teorie / Základní pojmy – co je potřeba znát\n4. Hlavní část – rozvedení tématu\n5. Shrnutí – nejdůležitější myšlenky\n6. Závěr, zdroje a dotazy – vlastní pohled, použitá literatura, prostor pro otázky",
+    text: "Prezentace do školy:\n1. Úvod – představení tématu\n2. Cíl – na co se zaměřme\n3. Teorie / Základní pojmy – co je potřeba znát\n4. Hlavní část – rozvedení tématu\n5. Shrnutí – nejdůležitější myšlenky\n6. Závěr, zdroje a dotazy – vlastní pohled, použitá literatura, prostor pro otázky",
   },
 ];
 
@@ -80,18 +98,36 @@ function formatRecordingSeconds(sec: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+function formatShortDate(ms: number): string {
+  try {
+    return new Intl.DateTimeFormat("cs-CZ", {
+      day: "numeric",
+      month: "numeric",
+    }).format(new Date(ms));
+  } catch {
+    return "";
+  }
+}
+
 export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
   todos,
+  interviews,
+  isSignedIn,
+  onSaveInterview,
+  onDeleteInterview,
   onAddTodo,
   onSaveNote,
   onGoToTodo,
   onGoToNotes,
+  onOpenAuth,
 }) => {
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [taskStructure, setTaskStructure] = useState("");
   const [messages, setMessages] = useState<InterviewMessage[]>([]);
   const [replyInput, setReplyInput] = useState("");
   const [summary, setSummary] = useState<InterviewSummary | null>(null);
   const [targetDate, setTargetDate] = useState<string>(getTodayDateString);
+  const [checkedSteps, setCheckedSteps] = useState<Record<string, boolean>>({});
 
   const [interviewStarted, setInterviewStarted] = useState(false);
   const [loadingAI, setLoadingAI] = useState(false);
@@ -121,6 +157,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
   const sessionIdRef = useRef(0);
   const discardRecordingRef = useRef(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const hasUserInteractedRef = useRef(false);
 
   const stopAudioPlayback = () => {
     ttsRequestIdRef.current += 1;
@@ -177,6 +214,25 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
       chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }, [messages.length]);
+
+  // Automatically restore latest ongoing/saved interview on load or login so user can continue across days
+  useEffect(() => {
+    if (
+      !hasUserInteractedRef.current &&
+      activeSessionId === null &&
+      !interviewStarted &&
+      messages.length === 0 &&
+      interviews.length > 0
+    ) {
+      const latest = interviews[0];
+      setActiveSessionId(latest.id);
+      setTaskStructure(latest.taskStructure || "");
+      setMessages(latest.messages || []);
+      setSummary(latest.summary ?? null);
+      setTargetDate(latest.targetDate || getTodayDateString());
+      setInterviewStarted(latest.messages.length > 0 || Boolean(latest.taskStructure));
+    }
+  }, [interviews, activeSessionId, interviewStarted, messages.length]);
 
   const speakWithBrowserFallback = (text: string, msgIndex: number) => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
@@ -286,18 +342,45 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     }
   };
 
+  const deriveSessionTitle = (
+    structureText: string,
+    conversation: InterviewMessage[]
+  ): string => {
+    const firstLine = structureText.split("\n")[0]?.trim();
+    if (firstLine) return firstLine.slice(0, 140);
+    const firstUserMsg = conversation
+      .find((m) => m.role === "user")
+      ?.text.trim();
+    if (firstUserMsg) return firstUserMsg.slice(0, 140);
+    return "Rozpracovaný rozhovor";
+  };
+
+  const persistInterviewSession = async (
+    structureText: string,
+    nextMessages: InterviewMessage[],
+    nextSummary: InterviewSummary | null,
+    completed: boolean,
+    explicitSessionId?: string | null
+  ) => {
+    const title = deriveSessionTitle(structureText, nextMessages);
+    const savedId = await onSaveInterview({
+      id: explicitSessionId ?? activeSessionId ?? undefined,
+      title,
+      taskStructure: structureText,
+      messages: nextMessages,
+      completed,
+      targetDate,
+      ...(nextSummary ? { summary: nextSummary } : {}),
+    });
+    setActiveSessionId(savedId);
+  };
+
   const saveInterviewSummaryNote = (
     structureText: string,
     conversation: InterviewMessage[],
     summaryData: InterviewSummary
   ) => {
-    const firstUserMsg = conversation
-      .find((m) => m.role === "user")
-      ?.text.trim();
-    const firstLine =
-      structureText.split("\n")[0]?.trim() ||
-      firstUserMsg ||
-      "Rozhovor";
+    const title = deriveSessionTitle(structureText, conversation);
     const items: SavedResourceItem[] = [
       ...summaryData.focusNow.map((step) => ({
         title: step.title,
@@ -314,7 +397,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     if (items.length > 0) {
       onSaveNote({
         kind: "steps",
-        title: firstLine.slice(0, 140),
+        title,
         summary: `Nejtěžší / nejasné: ${summaryData.unclearOrHardest}`,
         context: "Rozhovor",
         items: items.slice(0, 15),
@@ -325,8 +408,10 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
   const callInterviewApi = async (
     nextMessages: InterviewMessage[],
     forceSummary = false,
-    speakReply = false
+    speakReply = false,
+    sessionOverrideId?: string | null
   ) => {
+    hasUserInteractedRef.current = true;
     const trimmedStructure = taskStructure.trim();
     const requestSessionId = sessionIdRef.current;
     const deliveredSteps = nextMessages.flatMap((m) =>
@@ -348,7 +433,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
           deliveredSteps,
           forceSummary,
         },
-        "Nepodařilo se získat odpověď od AI. Zkuste to prosím znovu."
+        "Nepodařilo se právě získat odpověď od AI. Klikněte prosím znovu — Váš postup zůstává uložený."
       );
 
       if (sessionIdRef.current !== requestSessionId) return;
@@ -380,6 +465,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
       setMessages(updatedMessages);
       setInterviewStarted(true);
 
+      let nextSummary: InterviewSummary | null = forceSummary ? summary : null;
       if (data.summary) {
         const normalizedSummary: InterviewSummary = {
           unclearOrHardest:
@@ -392,13 +478,24 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
             ? data.summary.focusNow
             : [],
         };
+        nextSummary = normalizedSummary;
         setSummary(normalizedSummary);
         saveInterviewSummaryNote(
           trimmedStructure,
           updatedMessages,
           normalizedSummary
         );
+      } else if (!forceSummary) {
+        setSummary(null);
       }
+
+      void persistInterviewSession(
+        trimmedStructure,
+        updatedMessages,
+        nextSummary,
+        Boolean(forceSummary && nextSummary),
+        sessionOverrideId
+      );
 
       if (speakReply && readAloud) {
         void playAssistantSpeech(replyText, updatedMessages.length - 1);
@@ -417,18 +514,59 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     }
   };
 
+  const handleStartNewSession = () => {
+    hasUserInteractedRef.current = true;
+    sessionIdRef.current += 1;
+    stopMediaRecording(true);
+    stopAudioPlayback();
+    setActiveSessionId(null);
+    setTaskStructure("");
+    setMessages([]);
+    setSummary(null);
+    setCheckedSteps({});
+    setInterviewStarted(false);
+    setLastInputWasVoice(false);
+    setLoadingAI(false);
+    setTranscribingTarget(null);
+    setReplyInput("");
+    setError(null);
+    setMicNotice(null);
+  };
+
+  const handleSelectSavedSession = (session: InterviewSession) => {
+    hasUserInteractedRef.current = true;
+    sessionIdRef.current += 1;
+    stopMediaRecording(true);
+    stopAudioPlayback();
+    setActiveSessionId(session.id);
+    setTaskStructure(session.taskStructure || "");
+    setMessages(session.messages || []);
+    setSummary(session.summary ?? null);
+    setTargetDate(session.targetDate || getTodayDateString());
+    setCheckedSteps({});
+    setInterviewStarted(
+      session.messages.length > 0 || Boolean(session.taskStructure)
+    );
+    setLoadingAI(false);
+    setError(null);
+    setMicNotice(null);
+  };
+
   const handleStartInterview = () => {
+    hasUserInteractedRef.current = true;
     sessionIdRef.current += 1;
     stopMediaRecording(true);
     stopAudioPlayback();
     setLastInputWasVoice(false);
     setSummary(null);
+    setCheckedSteps({});
     setMessages([]);
     setLoadingAI(false);
-    void callInterviewApi([], false, false);
+    void callInterviewApi([], false, false, activeSessionId);
   };
 
   const handleSendStructure = () => {
+    hasUserInteractedRef.current = true;
     const trimmed = taskStructure.trim();
     if (!interviewStarted) {
       handleStartInterview();
@@ -437,6 +575,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     if (!trimmed || loadingAI || transcribingTarget !== null) return;
     stopAudioPlayback();
     setLastInputWasVoice(false);
+    setSummary(null);
     const nextMessages: InterviewMessage[] = [
       ...messages,
       { role: "user", text: `Tady je zadání / struktura úkolu:\n${trimmed}` },
@@ -447,11 +586,13 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
 
   const handleSendTextReply = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    hasUserInteractedRef.current = true;
     const trimmed = replyInput.trim();
     if (!trimmed || loadingAI || transcribingTarget !== null) return;
     stopAudioPlayback();
     setLastInputWasVoice(false);
     setInterviewStarted(true);
+    setSummary(null);
     const nextMessages: InterviewMessage[] = [
       ...messages,
       { role: "user", text: trimmed },
@@ -462,14 +603,16 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
   };
 
   const handleQuickNextSteps = () => {
+    hasUserInteractedRef.current = true;
     if (loadingAI || transcribingTarget !== null) return;
     stopAudioPlayback();
     setInterviewStarted(true);
+    setSummary(null);
     const nextMessages: InterviewMessage[] = [
       ...messages,
       {
         role: "user",
-        text: "Hotovo nebo pokračuji dál — dejte mi prosím rovnou další 3 konkrétní mini-kroky k dokončení.",
+        text: "Mám tyto kroky hotové — dejte mi prosím rovnou další 3 navazující mini-kroky k dokončení.",
       },
     ];
     setMessages(nextMessages);
@@ -477,27 +620,22 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
   };
 
   const handleRequestSummaryNow = () => {
+    hasUserInteractedRef.current = true;
     if (loadingAI || transcribingTarget !== null) return;
     stopAudioPlayback();
     void callInterviewApi(messages, true, lastInputWasVoice);
   };
 
   const handleResetInterview = () => {
-    sessionIdRef.current += 1;
-    stopMediaRecording(true);
-    stopAudioPlayback();
-    setMessages([]);
-    setSummary(null);
-    setInterviewStarted(false);
-    setLastInputWasVoice(false);
-    setLoadingAI(false);
-    setTranscribingTarget(null);
-    setReplyInput("");
-    setError(null);
-    setMicNotice(null);
+    hasUserInteractedRef.current = true;
+    if (activeSessionId) {
+      onDeleteInterview(activeSessionId);
+    }
+    handleStartNewSession();
   };
 
   const handleToggleRecording = async (target: "structure" | "reply") => {
+    hasUserInteractedRef.current = true;
     setError(null);
     setMicNotice(null);
 
@@ -642,6 +780,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
       } else {
         setInterviewStarted(true);
         setLastInputWasVoice(true);
+        setSummary(null);
         const nextMessages: InterviewMessage[] = [
           ...messages,
           { role: "user", text: transcript },
@@ -703,8 +842,114 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     0
   );
 
+  let lastStepMsgIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "assistant" && (messages[i].steps?.length || 0) > 0) {
+      lastStepMsgIndex = i;
+      break;
+    }
+  }
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
+      {(interviews.length > 0 || !isSignedIn) && (
+        <section
+          aria-label="Uložené rozhovory přes více dní"
+          className="bg-[#E7F4EE] border border-[#C7E2D6] rounded-xl px-5 py-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <p className="text-xs font-semibold text-[#0E2B22]">
+                {interviews.length > 0
+                  ? `Rozpracované a uložené rozhovory (${interviews.length})`
+                  : "Pokračování v rozhovoru přes více dní"}
+              </p>
+              <p className="text-[11px] text-[#355A4E]">
+                {isSignedIn
+                  ? "Váš postup v rozhovoru se automaticky ukládá k účtu — úkol můžete klidně dokončovat postupně několik dní."
+                  : "Rozhovor zůstává uložený v tomto prohlížeči. Pro synchronizaci přes více dní a zařízení se můžete přihlásit přes Google."}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {!isSignedIn && (
+                <button
+                  type="button"
+                  onClick={onOpenAuth}
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-xs font-semibold text-[#113D30] hover:bg-[#C3E4D6] transition-colors whitespace-nowrap"
+                >
+                  Přihlásit přes Google
+                </button>
+              )}
+
+              {(interviewStarted || activeSessionId !== null) && (
+                <button
+                  type="button"
+                  onClick={handleStartNewSession}
+                  disabled={loadingAI}
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-xs font-semibold text-[#0A2B21] hover:bg-[#8ED3B8] transition-colors whitespace-nowrap"
+                >
+                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                  <span>+ Nový rozhovor</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {interviews.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {interviews.map((session) => {
+                const isSelected = session.id === activeSessionId;
+                const stepCount = session.messages.reduce(
+                  (sum, m) => sum + (m.steps?.length || 0),
+                  0
+                );
+                return (
+                  <div
+                    key={session.id}
+                    className={`inline-flex items-center gap-1 rounded-lg border text-xs transition-colors ${
+                      isSelected
+                        ? "bg-[#A4DEC7] border-[#6EBCA0] text-[#0A2B21] font-semibold"
+                        : "bg-[#F5FBF8] border-[#BBDCD0] text-[#174838] hover:bg-[#DCEEE6]"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSavedSession(session)}
+                      className="px-3 py-1.5 text-left flex items-center gap-2"
+                    >
+                      <span className="max-w-[190px] truncate">
+                        {session.title}
+                      </span>
+                      <span className="text-[11px] opacity-75 tabular-nums whitespace-nowrap">
+                        {stepCount} {stepCount === 1 ? "krok" : stepCount >= 2 && stepCount <= 4 ? "kroky" : "kroků"}
+                        {session.updatedAt
+                          ? ` · ${formatShortDate(session.updatedAt)}`
+                          : ""}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeleteInterview(session.id);
+                        if (activeSessionId === session.id) {
+                          handleStartNewSession();
+                        }
+                      }}
+                      title="Smazat uložený rozhovor"
+                      aria-label={`Smazat rozhovor ${session.title}`}
+                      className="pr-2.5 pl-1 py-1.5 text-[#3D6B5B] hover:text-red-700 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         <section
           aria-labelledby="interview-setup-heading"
@@ -772,7 +1017,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                 setTaskStructure(e.target.value);
                 if (error) setError(null);
               }}
-              placeholder="Napište nebo nadiktujte úkol i jeho jednotlivé části (např. kapitoly práce, body prezentace, nebo co všechno vás čeká)…"
+              placeholder="Napište nebo nadiktujte úkol i jeho jednotlivé části (např. kapitoly práce, body prezentace, nebo co všechno Vás čeká)…"
               className="w-full rounded-lg border border-[#B5D7C9] bg-[#F5FBF8] px-3.5 py-2.5 text-sm text-[#0E2B22] placeholder:text-[#6E9285] focus:border-[#62B596] focus:outline-none focus:ring-2 focus:ring-[#62B596]/25 transition-colors resize-y leading-relaxed"
             />
 
@@ -913,7 +1158,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                   className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2.5 rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-[#123B2E] text-xs font-medium hover:bg-[#C3E4D6] transition-colors whitespace-nowrap"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Vymazat rozhovor</span>
+                  <span>Smazat rozhovor</span>
                 </button>
               </>
             )}
@@ -933,8 +1178,8 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                 2. Rozhovor s AI
               </h2>
               <p className="mt-0.5 text-xs text-[#355A4E]">
-                AI Vám rovnou dává 3 konkrétní mini-kroky a pokračuje s Vámi
-                krok za krokem tak dlouho, dokud rozhovor sami neukončíte.
+                Bez jakýchkoliv limitů: až budete mít kroky hotové, jedním
+                kliknutím dostanete další 3 a pokračujete až do úplného konce.
               </p>
             </div>
 
@@ -958,8 +1203,9 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                     Spusťte rozhovor nebo rovnou napište svůj úkol níže
                   </p>
                   <p className="text-xs text-[#355A4E] leading-relaxed">
-                    AI hned začne konkrétními 3 mini-kroky a bude s Vámi
-                    pokračovat krok za krokem až do konce úkolu.
+                    AI hned začne konkrétními 3 mini-kroky a jakmile je budete
+                    mít hotové, kliknutím si kdykoli vyžádáte další — třeba i v
+                    průběhu několika dní.
                   </p>
                 </div>
                 <button
@@ -977,7 +1223,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
+              <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
                 {messages.map((msg, idx) => {
                   const isUser = msg.role === "user";
                   const isThisSpeaking = speakingIndex === idx;
@@ -989,6 +1235,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                   const allMsgStepsAdded =
                     msgSteps.length > 0 &&
                     msgSteps.every((s) => isStepInTodo(s.title));
+                  const isLatestStepBubble = idx === lastStepMsgIndex;
 
                   return (
                     <div
@@ -1080,6 +1327,8 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                             <ol className="space-y-2">
                               {msgSteps.map((step, sIdx) => {
                                 const added = isStepInTodo(step.title);
+                                const stepKey = `${idx}-${sIdx}`;
+                                const doneChecked = Boolean(checkedSteps[stepKey]);
                                 const stepNum = String(
                                   stepBaseOffset + sIdx + 1
                                 ).padStart(2, "0");
@@ -1088,19 +1337,48 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                                     key={`${idx}-${sIdx}-${step.title}`}
                                     className="rounded-lg bg-[#E7F4EE] border border-[#CCE4D9] px-3 py-2.5 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5"
                                   >
-                                    <div className="space-y-0.5 min-w-0">
-                                      <p className="text-xs font-semibold text-[#0E2B22]">
-                                        <span className="text-[#1A634C] tabular-nums mr-1.5">
-                                          {stepNum}.
-                                        </span>
-                                        {step.title}
-                                      </p>
-                                      <p className="text-xs text-[#2D5246] leading-relaxed">
-                                        {step.detail}
-                                      </p>
-                                      <p className="text-[11px] text-[#477063] tabular-nums">
-                                        Odhad: {step.estimatedMinutes}
-                                      </p>
+                                    <div className="flex items-start gap-2 min-w-0">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setCheckedSteps((prev) => ({
+                                            ...prev,
+                                            [stepKey]: !prev[stepKey],
+                                          }))
+                                        }
+                                        aria-label={
+                                          doneChecked
+                                            ? "Označit krok jako nesplněný"
+                                            : "Označit krok jako hotový"
+                                        }
+                                        className="mt-0.5 shrink-0 text-[#1A634C] hover:text-[#0A2B21] transition-colors"
+                                      >
+                                        {doneChecked ? (
+                                          <CheckCircle2 className="w-4 h-4 text-[#167052]" />
+                                        ) : (
+                                          <Circle className="w-4 h-4 text-[#6A9988]" />
+                                        )}
+                                      </button>
+                                      <div className="space-y-0.5 min-w-0">
+                                        <p
+                                          className={`text-xs font-semibold ${
+                                            doneChecked
+                                              ? "line-through text-[#5B8073]"
+                                              : "text-[#0E2B22]"
+                                          }`}
+                                        >
+                                          <span className="text-[#1A634C] tabular-nums mr-1.5">
+                                            {stepNum}.
+                                          </span>
+                                          {step.title}
+                                        </p>
+                                        <p className="text-xs text-[#2D5246] leading-relaxed">
+                                          {step.detail}
+                                        </p>
+                                        <p className="text-[11px] text-[#477063] tabular-nums">
+                                          Odhad: {step.estimatedMinutes}
+                                        </p>
+                                      </div>
                                     </div>
                                     <button
                                       type="button"
@@ -1128,6 +1406,27 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                                 );
                               })}
                             </ol>
+
+                            {isLatestStepBubble && !loadingAI && !summary && (
+                              <div className="pt-2 border-t border-[#D3EAE0] flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] text-[#355A4E]">
+                                  Až tyto kroky dokončíte, stačí kliknout:
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={handleQuickNextSteps}
+                                  disabled={transcribingTarget !== null}
+                                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-lg bg-[#A4DEC7] border border-[#6EBCA0] text-xs font-semibold text-[#0A2B21] hover:bg-[#8ED3B8] transition-colors whitespace-nowrap"
+                                >
+                                  <span>
+                                    {stepBaseOffset === 0
+                                      ? "Mám první kroky hotové — dejte další 3"
+                                      : "Mám tyto kroky hotové — dejte další 3"}
+                                  </span>
+                                  <ArrowRight className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1167,7 +1466,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                     htmlFor="interview-reply-input"
                     className="block text-xs font-medium text-[#12382D]"
                   >
-                    Napsat zprávu nebo reakci do rozhovoru
+                    Napsat zprávu nebo dotaz do rozhovoru
                   </label>
                   <textarea
                     id="interview-reply-input"
@@ -1208,7 +1507,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                       disabled={loadingAI || transcribingTarget !== null}
                       className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-xs font-semibold text-[#0A2B21] hover:bg-[#8ED3B8] disabled:opacity-55 transition-colors whitespace-nowrap"
                     >
-                      <span>Další 3 mini-kroky</span>
+                      <span>Hotovo — další 3 mini-kroky</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   )}
@@ -1245,8 +1544,8 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                 </button>
 
                 <span className="text-xs text-[#436B5E]">
-                  Enter odešle zprávu · rozhovor pokračuje, dokud jej sami
-                  neukončíte
+                  Enter odešle zprávu · rozhovor pokračuje bez omezení, dokud jej
+                  sami neukončíte
                 </span>
               </div>
             </div>
@@ -1268,12 +1567,22 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                 Shrnutí rozhovoru a další kroky
               </h2>
               <p className="mt-1 text-xs text-[#355A4E]">
-                Shrnutí podle Vašeho rozhovoru, s doporučením co teď pustit z
-                hlavy a do čeho se pustit.
+                Shrnutí podle Vašeho rozhovoru — kdykoli v něm můžete pokračovat
+                i další den.
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleQuickNextSteps}
+                disabled={loadingAI}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-[#123B2E] hover:bg-[#C3E4D6] transition-colors whitespace-nowrap"
+              >
+                <span>Pokračovat dalšími 3 kroky</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+
               <label className="inline-flex items-center gap-1.5 text-xs text-[#264D40]">
                 <span>Do kalendáře na den:</span>
                 <input
@@ -1314,7 +1623,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="rounded-xl bg-[#DCEEE6] border border-[#BDDCCF] p-5 space-y-2">
               <h3 className="text-sm font-semibold text-[#0E2B22]">
-                1. Co je teď nejnejasnější / nejtěžší (podle vás)
+                1. Co je teď nejnejasnější / nejtěžší (podle Vás)
               </h3>
               <p className="text-sm text-[#1D483B] leading-relaxed">
                 {summary.unclearOrHardest}

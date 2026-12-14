@@ -173,28 +173,24 @@ export function mapGeminiError(error: unknown): { status: number; message: strin
     };
   }
 
-  if (status === 429 || rawMessage.includes("RESOURCE_EXHAUSTED")) {
-    return {
-      status: 429,
-      message:
-        "Byl překročen limit požadavků AI služby. Zkuste to prosím za chvilku znovu.",
-    };
-  }
-
   if (
+    status === 429 ||
+    rawMessage.includes("RESOURCE_EXHAUSTED") ||
     status === 504 ||
     rawMessage.includes("TIMEOUT") ||
     rawMessage.includes("DEADLINE_EXCEEDED")
   ) {
     return {
-      status: 504,
-      message: "AI odpověď trvala příliš dlouho. Zkuste to prosím znovu.",
+      status: 503,
+      message:
+        "AI služba je právě chvilkově vytížená. Klikněte prosím znovu — Váš rozpracovaný postup zůstává připravený.",
     };
   }
 
   return {
     status: status >= 400 && status < 600 ? status : 500,
-    message: "Nepodařilo se získat odpověď od AI. Zkuste to prosím znovu.",
+    message:
+      "Nepodařilo se právě dokončit spojení s AI. Klikněte prosím znovu — Váš postup zůstává uložený.",
   };
 }
 
@@ -277,9 +273,9 @@ async function generateStructuredJson(
     contents,
     systemInstruction,
     responseSchema,
-    preferFastModel = false,
+    preferFastModel = true,
     fastThinkingLevel = ThinkingLevel.MINIMAL,
-    primaryTimeoutMs = 5000,
+    primaryTimeoutMs = 25000,
   } = options;
 
   const callModel = (model: string, thinkingLevel: ThinkingLevel) =>
@@ -294,6 +290,7 @@ async function generateStructuredJson(
       },
     });
 
+  // Note: ThinkingLevel.MINIMAL is only valid on gemini-3.5-flash-lite; gemini-4-hydrogen requires LOW or higher.
   const attempts: Array<{
     model: string;
     thinking: ThinkingLevel;
@@ -304,26 +301,32 @@ async function generateStructuredJson(
         {
           model: FAST_MODEL_NAME,
           thinking: fastThinkingLevel,
-          timeoutMs: 5000,
+          timeoutMs: primaryTimeoutMs,
           delayMs: 0,
         },
         {
           model: MODEL_NAME,
           thinking: ThinkingLevel.LOW,
-          timeoutMs: 7000,
-          delayMs: 150,
+          timeoutMs: 25000,
+          delayMs: 350,
+        },
+        {
+          model: FAST_MODEL_NAME,
+          thinking: ThinkingLevel.LOW,
+          timeoutMs: 25000,
+          delayMs: 900,
         },
         {
           model: MODEL_NAME,
-          thinking: ThinkingLevel.MINIMAL,
-          timeoutMs: 6500,
-          delayMs: 450,
+          thinking: ThinkingLevel.LOW,
+          timeoutMs: 25000,
+          delayMs: 1600,
         },
         {
           model: FAST_MODEL_NAME,
           thinking: ThinkingLevel.MINIMAL,
-          timeoutMs: 5000,
-          delayMs: 450,
+          timeoutMs: 25000,
+          delayMs: 2400,
         },
       ]
     : [
@@ -336,14 +339,20 @@ async function generateStructuredJson(
         {
           model: FAST_MODEL_NAME,
           thinking: fastThinkingLevel,
-          timeoutMs: 6500,
-          delayMs: 200,
+          timeoutMs: 25000,
+          delayMs: 350,
         },
         {
           model: MODEL_NAME,
-          thinking: ThinkingLevel.MINIMAL,
-          timeoutMs: 6500,
-          delayMs: 450,
+          thinking: ThinkingLevel.LOW,
+          timeoutMs: 25000,
+          delayMs: 1100,
+        },
+        {
+          model: FAST_MODEL_NAME,
+          thinking: ThinkingLevel.LOW,
+          timeoutMs: 25000,
+          delayMs: 2000,
         },
       ];
 
@@ -452,11 +461,10 @@ export async function handleSteps(req: ApiRequest, res: ApiResponse): Promise<vo
       typeof body.obstacle === "string"
         ? body.obstacle.trim().slice(0, 500)
         : "";
-    const previousSteps = Array.isArray(body.previousSteps)
+    const allPreviousSteps = Array.isArray(body.previousSteps)
       ? body.previousSteps
           .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
-          .slice(-60)
-          .map((s) => s.trim().slice(0, 300))
+          .map((s) => s.trim().slice(0, 260))
       : [];
 
     if (!task) {
@@ -465,20 +473,29 @@ export async function handleSteps(req: ApiRequest, res: ApiResponse): Promise<vo
     }
 
     const ai = getGeminiClient();
-    const isFollowUp = previousSteps.length > 0;
-    const roundNumber = Math.floor(previousSteps.length / 3) + 1;
+    const isFollowUp = allPreviousSteps.length > 0;
+    const roundNumber = Math.floor(allPreviousSteps.length / 3) + 1;
+
+    const displayedSteps =
+      allPreviousSteps.length > 75
+        ? [
+            ...allPreviousSteps.slice(0, 12),
+            `... (${allPreviousSteps.length - 62} mezikroků již hotovo) ...`,
+            ...allPreviousSteps.slice(-50),
+          ]
+        : allPreviousSteps;
 
     const followUpSection = isFollowUp
       ? [
           "",
-          `NAVAZUJÍCÍ KOLO ${roundNumber} — POKRAČOVÁNÍ AŽ DO KONCE ÚKOLU:`,
-          `Uživatel už má u tohoto úkolu za sebou těchto ${previousSteps.length} předchozích kroků (od nejstaršího po nejnovější):`,
-          ...previousSteps.map((step, i) => `${i + 1}. ${step}`),
+          `NAVAZUJÍCÍ KOLO ${roundNumber} — NEOMEZENÉ POKRAČOVÁNÍ AŽ DO KONCE ÚKOLU:`,
+          `Uživatel už má u tohoto úkolu za sebou těchto ${allPreviousSteps.length} předchozích kroků:`,
+          ...displayedSteps.map((step, i) => `${i + 1}. ${step}`),
           "",
           "DŮLEŽITÉ PRAVIDLO PRO POKRAČOVÁNÍ:",
-          "- Původní úvodní dostupný čas sloužil jen pro první rozjezd a už může být vyčerpán. IGNORUJTE úvodní časový limit jako strop pro délku úkolu!",
-          "- NIKDY neukončujte postup a NIKDY nepište, že čas vypršel. Uživatel chce dostávat další a další mini-kroky tak dlouho, dokud celý úkol opravdu nedokončí.",
-          "- Navrhněte PŘESNĚ 3 DALŠÍ navazující mini-kroky (každý na cca 3–10 minut podle energie), které přímo navazují na poslední krok, NIKDY neopakují předchozí kroky a posouvají úkol o znatelný kus blíže k úplnému dokončení (rozpracování obsahu -> hlavní jádro -> doladění, kontrola a finální odevzdání/dokončení).",
+          "- Původní úvodní dostupný čas sloužil jen pro první rozjezd a už může být vyčerpán. IGNORUJTE úvodní časový limit!",
+          "- NIKDY neukončujte postup, NIKDY nepište, že čas vypršel, a NIKDY neomezujte počet kol. Uživatel bude dostávat další a další mini-kroky tak dlouho, dokud sám nerozhodne, že je hotovo.",
+          "- Navrhněte PŘESNĚ 3 DALŠÍ navazující mini-kroky (každý na cca 3–10 minut podle energie), které přímo navazují na poslední krok, NIKDY neopakují předchozí kroky a posouvají úkol o znatelný kus blíže k úplnému dokončení.",
         ]
       : [];
 
@@ -568,7 +585,7 @@ export async function handleSteps(req: ApiRequest, res: ApiResponse): Promise<vo
         systemInstruction:
           "Jste špičkový český průvodce pro překonávání prokrastinace a postupné dokončování pracovních, studijních i osobních úkolů krok za krokem. Komunikujete vždy spisovně, slušně a s úctou — zásadně uživateli VYKÁTE. Vždy navrhnete přesně 3 promyšlené, konkrétní a okamžitě proveditelné mini-kroky.",
         preferFastModel: true,
-        fastThinkingLevel: ThinkingLevel.LOW,
+        fastThinkingLevel: ThinkingLevel.MINIMAL,
         responseSchema: schema,
       });
 
@@ -679,7 +696,7 @@ export async function handleDayCheck(req: ApiRequest, res: ApiResponse): Promise
       systemInstruction:
         "Jste podpůrný český plánovač dne. Rozvrhujete uživatelův den do realistických časových bloků a vždy komunikujete spisovnou, slušnou češtinou s zdvořilým VYKÁNÍM (nikdy netykejte). Finální rozhodnutí vždy necháváte s respektem na uživateli.",
       preferFastModel: true,
-      fastThinkingLevel: ThinkingLevel.LOW,
+      fastThinkingLevel: ThinkingLevel.MINIMAL,
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -923,7 +940,7 @@ export async function handleInterview(
     const taskStructure =
       typeof body.taskStructure === "string" ? body.taskStructure.trim() : "";
     const forceSummary = Boolean(body.forceSummary);
-    const messages = Array.isArray(body.messages)
+    const allMessages = Array.isArray(body.messages)
       ? body.messages
           .filter(
             (m): m is { role: "user" | "assistant"; text: string } =>
@@ -932,21 +949,40 @@ export async function handleInterview(
               typeof m.text === "string" &&
               m.text.trim().length > 0
           )
-          .slice(-24)
           .map((m) => ({
             role: m.role,
             text: m.text.trim().slice(0, 1500),
           }))
       : [];
 
-    const deliveredSteps = Array.isArray(body.deliveredSteps)
+    const messages =
+      allMessages.length > 40
+        ? [
+            ...allMessages.slice(0, 4),
+            {
+              role: "assistant" as const,
+              text: `[Dřívější část rozhovoru (${allMessages.length - 36} zpráv) již proběhla — pokračujeme plynule dál.]`,
+            },
+            ...allMessages.slice(-32),
+          ]
+        : allMessages;
+
+    const allDeliveredSteps = Array.isArray(body.deliveredSteps)
       ? body.deliveredSteps
           .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
-          .slice(-60)
-          .map((s) => s.trim().slice(0, 250))
+          .map((s) => s.trim().slice(0, 220))
       : [];
 
-    const userTurnsCount = messages.filter((m) => m.role === "user").length;
+    const deliveredSteps =
+      allDeliveredSteps.length > 80
+        ? [
+            ...allDeliveredSteps.slice(0, 12),
+            `... (${allDeliveredSteps.length - 62} předchozích mini-kroků už splněno) ...`,
+            ...allDeliveredSteps.slice(-50),
+          ]
+        : allDeliveredSteps;
+
+    const userTurnsCount = allMessages.filter((m) => m.role === "user").length;
     const hasStructure = taskStructure.length > 0;
     const hasTaskContext = hasStructure || userTurnsCount > 0;
 
@@ -968,7 +1004,7 @@ export async function handleInterview(
       deliveredSteps.length > 0
         ? [
             "",
-            `Již dříve navržené mini-kroky v tomto rozhovoru (${deliveredSteps.length} — NIKDY je neopakujte, pokračujte od nich dál k dokončení úkolu):`,
+            `Již dříve navržené mini-kroky v tomto rozhovoru (celkem ${allDeliveredSteps.length} — NIKDY je neopakujte, pokračujte od nich dál k dokončení úkolu):`,
             ...deliveredSteps.map((s, i) => `${i + 1}. ${s}`),
           ]
         : [];
@@ -1113,13 +1149,9 @@ export async function handleInterview(
       const response = await generateStructuredJson(ai, {
         contents: extraHint ? `${prompt}\n\n${extraHint}` : prompt,
         systemInstruction:
-          "Jste klidný, zdvořilý a maximálně praktický český průvodce rozhovorem. VŽDY mluvíte spisovně, slušně a s VYKÁNÍM (v 1. osobě jednotného čísla: 'pomohu Vám'). NIKDY neříkáte 'pojďme si rozvrhnout kroky' ani rozhovor sami neukončujete — v každé odpovědi k úkolu ROVNOU dodáte 3 konkrétní navazující mini-kroky směrem k dokončení úkolu a přátelsky konverzaci udržujete, dokud ji neukončí sám uživatel.",
+          "Jste klidný, zdvořilý a maximálně praktický český průvodce rozhovorem. VŽDY mluvíte spisovně, slušně a s VYKÁNÍM (v 1. osobě jednotného čísla: 'pomohu Vám'). NIKDY neříkáte 'pojďme si rozvrhnout kroky' ani rozhovor sami neukončujete — v každé odpovědi k úkolu ROVNOU dodáte 3 konkrétní navazující mini-kroky směrem k dokončení úkolu a přátelsky konverzaci udržujete bez jakéhokoli limitu kol, dokud ji neukončí sám uživatel.",
         preferFastModel: true,
-        fastThinkingLevel: forceSummary
-          ? ThinkingLevel.LOW
-          : hasTaskContext
-          ? ThinkingLevel.LOW
-          : ThinkingLevel.MINIMAL,
+        fastThinkingLevel: ThinkingLevel.MINIMAL,
         responseSchema,
       });
 
@@ -1178,6 +1210,18 @@ export async function handleInterview(
         "POZOR: Vraťte v poli `steps` VŽDY přesně 3 konkrétní, okamžitě proveditelné mini-kroky k tomuto úkolu."
       );
       normalizedSteps = normalizeSteps(parsed.steps);
+    }
+
+    if (hasTaskContext && !forceSummary && normalizedSteps.length > 0) {
+      while (normalizedSteps.length < 3) {
+        const idx = normalizedSteps.length + 1;
+        normalizedSteps.push({
+          title: `Uložte a zkontrolujte dosavadní posun (${idx}. krok)`,
+          detail:
+            "Krátce si projděte to, co už máte hotové, uložte změny a označte si bod, na který navážete dál.",
+          estimatedMinutes: "3 min",
+        });
+      }
     }
 
     const ready = forceSummary;

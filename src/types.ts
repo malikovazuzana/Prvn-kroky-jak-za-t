@@ -117,6 +117,33 @@ export interface InterviewApiResponse {
   summary?: InterviewSummary;
 }
 
+export interface InterviewSession {
+  id: string;
+  title: string;
+  taskStructure: string;
+  messages: InterviewMessage[];
+  completed: boolean;
+  targetDate: string;
+  summary?: InterviewSummary;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StarterSession {
+  id: string;
+  task: string;
+  availableTime: string;
+  energy: EnergyLevel;
+  obstacle: string;
+  encouragement: string;
+  steps: MicroStep[];
+  round: number;
+  targetDate: string;
+  completed: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export function getTodayDateString(): string {
   const now = new Date();
   const year = now.getFullYear();
