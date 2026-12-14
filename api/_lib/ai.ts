@@ -2,8 +2,8 @@ import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { Buffer } from "node:buffer";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-const MODEL_NAME = "gemini-4-hydrogen";
-const FAST_MODEL_NAME = "gemini-3.5-flash-lite";
+const MODEL_NAME = "gemini-2.5-flash";
+const FAST_MODEL_NAME = "gemini-2.5-flash";
 const MAX_BODY_BYTES = 15 * 1024 * 1024;
 
 export type ApiRequest = IncomingMessage & {
