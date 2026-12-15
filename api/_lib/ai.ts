@@ -2,8 +2,8 @@ import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { Buffer } from "node:buffer";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-const MODEL_NAME = "gemini-2.5-flash";
-const FAST_MODEL_NAME = "gemini-2.5-flash";
+const MODEL_NAME = "gemini-4-hydrogen";
+const FAST_MODEL_NAME = "gemini-3.5-flash-lite";
 const MAX_BODY_BYTES = 15 * 1024 * 1024;
 
 export type ApiRequest = IncomingMessage & {
@@ -335,6 +335,18 @@ async function generateStructuredJson(
           thinking: ThinkingLevel.MINIMAL,
           timeoutMs: 18000,
           delayMs: 1000,
+        },
+        {
+          model: FAST_MODEL_NAME,
+          thinking: ThinkingLevel.LOW,
+          timeoutMs: 16000,
+          delayMs: 1200,
+        },
+        {
+          model: FAST_MODEL_NAME,
+          thinking: ThinkingLevel.MINIMAL,
+          timeoutMs: 14000,
+          delayMs: 1500,
         },
       ]
     : [
