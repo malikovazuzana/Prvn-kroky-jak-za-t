@@ -217,7 +217,7 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
           obstacle: effectiveObstacle,
           previousSteps,
         },
-        "Nepodařilo se právě získat odpověď od AI. Klikněte prosím znovu — Váš postup zůstává uložený."
+        "AI odpověď se nepodařilo načíst napoprvé. Zkuste prosím kliknout ještě jednou — Váš postup zůstává uložený."
       );
 
       const newSteps = Array.isArray(data.steps) ? data.steps : [];
@@ -899,7 +899,7 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
                   disabled={loading}
                   className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-[#0A2B21] text-xs font-semibold hover:bg-[#8ED3B8] disabled:opacity-60 transition-colors whitespace-nowrap"
                 >
-                  <span>Další 3 kroky k dokončení</span>
+                  <span>Další 3 navazující kroky k tomuto úkolu</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
 
@@ -909,14 +909,14 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
                   disabled={loading}
                   className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-[#123B2E] text-xs font-medium hover:bg-[#C3E4D6] transition-colors whitespace-nowrap"
                 >
-                  <span>Zadat jiný úkol</span>
+                  <span>Pokračovat se zadáním dalšího úkolu</span>
                 </button>
               </div>
 
               <p className="text-[11px] text-[#436B5E] leading-relaxed">
                 I když úvodní časový blok už vypršel, můžete si postupně
-                klikat na „Další 3 kroky k dokončení“ tak dlouho, dokud celý
-                úkol nedotáhnete až do konce.
+                klikat na „Další 3 navazující kroky k tomuto úkolu“ tak dlouho,
+                dokud celý úkol nedotáhnete až do konce.
               </p>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

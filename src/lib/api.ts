@@ -9,18 +9,31 @@ export async function postApiJson<T>(
       : url;
 
   const attempt = async (): Promise<Response> => {
-    return fetch(targetUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      credentials: "same-origin",
-      body: JSON.stringify(payload),
-    });
+    const controller =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer =
+      controller && typeof setTimeout !== "undefined"
+        ? setTimeout(() => controller.abort(), 55000)
+        : undefined;
+    try {
+      return await fetch(targetUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        credentials: "same-origin",
+        body: JSON.stringify(payload),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
   };
 
-  const retryDelays = [700, 1500, 2600];
+  const retryDelays = [250, 500, 800, 1200, 1600, 2000, 2500, 3000, 3500, 4000];
   let response: Response | null = null;
   let lastNetworkError: unknown = null;
 
@@ -29,6 +42,7 @@ export async function postApiJson<T>(
       const res = await attempt();
       response = res;
       if (
+        res.status === 408 ||
         res.status === 429 ||
         res.status === 500 ||
         res.status === 502 ||
@@ -52,9 +66,7 @@ export async function postApiJson<T>(
 
   if (!response) {
     console.error("[API network failure]", lastNetworkError);
-    throw new Error(
-      "Nepodařilo se spojit se serverem. Zkontrolujte prosím připojení k internetu a zkuste to znovu."
-    );
+    throw new Error(fallbackErrorMessage);
   }
 
   const rawText = await response.text();
@@ -81,7 +93,7 @@ export async function postApiJson<T>(
     });
     if (response.status === 401 || response.status === 403) {
       throw new Error(
-        "Přístup k serveru vypršel nebo není autorizovaný. Obnovte prosím stránku."
+        "Přístup k aplikaci vypršel nebo není autorizovaný. Obnovte prosím stránku."
       );
     }
     throw new Error(fallbackErrorMessage);
@@ -101,7 +113,7 @@ export async function postApiJson<T>(
       trimmedRaw.startsWith("<")
     ) {
       throw new Error(
-        "Spojení s aplikací bylo přerušeno. Obnovte prosím stránku prohlížeče a zkuste to znovu."
+        "Stránka se potřebuje obnovit pro pokračování. Obnovte prosím okno prohlížeče."
       );
     }
     throw new Error(

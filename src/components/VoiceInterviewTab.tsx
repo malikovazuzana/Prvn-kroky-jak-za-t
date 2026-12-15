@@ -433,7 +433,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
           deliveredSteps,
           forceSummary,
         },
-        "Nepodařilo se právě získat odpověď od AI. Klikněte prosím znovu — Váš postup zůstává uložený."
+        "AI odpověď se nepodařilo načíst napoprvé. Zkuste prosím kliknout ještě jednou — Váš postup zůstává uložený."
       );
 
       if (sessionIdRef.current !== requestSessionId) return;
@@ -465,7 +465,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
       setMessages(updatedMessages);
       setInterviewStarted(true);
 
-      let nextSummary: InterviewSummary | null = forceSummary ? summary : null;
+      let nextSummary: InterviewSummary | null = summary;
       if (data.summary) {
         const normalizedSummary: InterviewSummary = {
           unclearOrHardest:
@@ -480,20 +480,20 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
         };
         nextSummary = normalizedSummary;
         setSummary(normalizedSummary);
-        saveInterviewSummaryNote(
-          trimmedStructure,
-          updatedMessages,
-          normalizedSummary
-        );
-      } else if (!forceSummary) {
-        setSummary(null);
+        if (forceSummary || data.readyForSummary === true) {
+          saveInterviewSummaryNote(
+            trimmedStructure,
+            updatedMessages,
+            normalizedSummary
+          );
+        }
       }
 
       void persistInterviewSession(
         trimmedStructure,
         updatedMessages,
         nextSummary,
-        Boolean(forceSummary && nextSummary),
+        Boolean((forceSummary || data.readyForSummary === true) && nextSummary),
         sessionOverrideId
       );
 
@@ -575,7 +575,6 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     if (!trimmed || loadingAI || transcribingTarget !== null) return;
     stopAudioPlayback();
     setLastInputWasVoice(false);
-    setSummary(null);
     const nextMessages: InterviewMessage[] = [
       ...messages,
       { role: "user", text: `Tady je zadání / struktura úkolu:\n${trimmed}` },
@@ -592,7 +591,6 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     stopAudioPlayback();
     setLastInputWasVoice(false);
     setInterviewStarted(true);
-    setSummary(null);
     const nextMessages: InterviewMessage[] = [
       ...messages,
       { role: "user", text: trimmed },
@@ -607,7 +605,6 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     if (loadingAI || transcribingTarget !== null) return;
     stopAudioPlayback();
     setInterviewStarted(true);
-    setSummary(null);
     const nextMessages: InterviewMessage[] = [
       ...messages,
       {
@@ -780,7 +777,6 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
       } else {
         setInterviewStarted(true);
         setLastInputWasVoice(true);
-        setSummary(null);
         const nextMessages: InterviewMessage[] = [
           ...messages,
           { role: "user", text: transcript },
@@ -1407,7 +1403,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                               })}
                             </ol>
 
-                            {isLatestStepBubble && !loadingAI && !summary && (
+                            {isLatestStepBubble && !loadingAI && (
                               <div className="pt-2 border-t border-[#D3EAE0] flex flex-wrap items-center justify-between gap-2">
                                 <span className="text-[11px] text-[#355A4E]">
                                   Až tyto kroky dokončíte, stačí kliknout:
@@ -1564,11 +1560,11 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                 id="interview-summary-heading"
                 className="text-xl font-semibold tracking-tight text-[#0E2B22]"
               >
-                Shrnutí rozhovoru a další kroky
+                Přehled k rozhovoru: čemu se vyhnout a plán
               </h2>
               <p className="mt-1 text-xs text-[#355A4E]">
-                Shrnutí podle Vašeho rozhovoru — kdykoli v něm můžete pokračovat
-                i další den.
+                Živý přehled toho, co teď neřešit a jaký je Váš plán krok za
+                krokem — kdykoli můžete pokračovat i další den.
               </p>
             </div>
 
@@ -1577,9 +1573,9 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                 type="button"
                 onClick={handleQuickNextSteps}
                 disabled={loadingAI}
-                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-[#123B2E] hover:bg-[#C3E4D6] transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-[#0A2B21] hover:bg-[#8ED3B8] transition-colors whitespace-nowrap"
               >
-                <span>Pokračovat dalšími 3 kroky</span>
+                <span>Další 3 navazující kroky k tomuto úkolu</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
 
@@ -1602,7 +1598,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                 className={`inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
                   allFocusAdded
                     ? "bg-[#CFECE0] border-[#9CD0BC] text-[#114434] cursor-default"
-                    : "bg-[#A4DEC7] border-[#72C0A2] text-[#0A2B21] hover:bg-[#8ED3B8]"
+                    : "bg-[#D5ECE2] border-[#B2D7C8] text-[#123B2E] hover:bg-[#C3E4D6]"
                 }`}
               >
                 {allFocusAdded ? (
@@ -1632,7 +1628,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
 
             <div className="rounded-xl bg-[#DCEEE6] border border-[#BDDCCF] p-5 space-y-2.5">
               <h3 className="text-sm font-semibold text-[#0E2B22]">
-                2. Co na prvních 15 minut ignorovat (AI doporučuje teď vynechat)
+                2. Čemu se teď vyhnout (co na prvních 15 minut ignorovat)
               </h3>
               <ul className="space-y-1.5 text-sm text-[#1D483B] leading-relaxed list-disc pl-5">
                 {summary.ignoreFirst15Min.map((item, idx) => (
@@ -1644,7 +1640,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
 
           <div className="space-y-3">
             <h3 className="text-base font-semibold text-[#0E2B22]">
-              3. Na co se teď zaměřit (pošlete vybraný krok do To-do listu)
+              3. Plán — na co se teď zaměřit (pošlete vybraný krok do To-do listu)
             </h3>
 
             <ol className="divide-y divide-[#CBE3D8] rounded-xl bg-[#F5FBF8] border border-[#C7E2D6] px-5">

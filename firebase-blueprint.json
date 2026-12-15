@@ -176,7 +176,7 @@
         },
         "messages": {
           "type": "array",
-          "description": "Historie zpráv a mini-kroků v rozhovoru (maximálně 120 zpráv)."
+          "description": "Historie zpráv a mini-kroků v rozhovoru (až 500 zpráv)."
         },
         "completed": {
           "type": "boolean",
@@ -250,7 +250,7 @@
         },
         "steps": {
           "type": "array",
-          "description": "Všechny dosud vygenerované mini-kroky (maximálně 150 položek)."
+          "description": "Všechny dosud vygenerované mini-kroky (až 500 položek)."
         },
         "round": {
           "type": "integer",

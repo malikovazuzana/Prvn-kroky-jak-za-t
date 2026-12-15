@@ -82,7 +82,7 @@ function sanitizeEnergyLevel(value?: string): EnergyLevel {
 function sanitizeInterviewMessages(raw: unknown): InterviewMessage[] {
   if (!Array.isArray(raw)) return [];
   return raw
-    .slice(-120)
+    .slice(-500)
     .filter(
       (m): m is Record<string, unknown> =>
         typeof m === "object" &&
@@ -172,7 +172,7 @@ function sanitizeInterviewSummary(raw: unknown): InterviewSummary | undefined {
 function sanitizeMicroSteps(raw: unknown): MicroStep[] {
   if (!Array.isArray(raw)) return [];
   return raw
-    .slice(-150)
+    .slice(-500)
     .filter(
       (s): s is Record<string, unknown> =>
         typeof s === "object" &&
@@ -1259,59 +1259,59 @@ export default function App() {
           preserveAspectRatio="none"
           className="w-full h-full"
         >
-          {/* Horní vrstvené tmavší zelené vlny */}
+          {/* Horní vrstvené zelené vlny — posunuté níž pod úvodní větu */}
           <path
-            d="M-80,175 C190,65 440,260 760,155 C1060,55 1260,225 1520,120 L1520,0 L-80,0 Z"
+            d="M-80,225 C190,175 440,295 760,220 C1060,160 1260,275 1520,205 L1520,305 C1250,355 1010,245 730,315 C430,385 180,260 -80,315 Z"
             fill="#9BD3BE"
-            fillOpacity="0.42"
+            fillOpacity="0.38"
           />
           <path
-            d="M-80,115 C240,210 500,45 840,145 C1130,230 1310,80 1520,155 L1520,0 L-80,0 Z"
+            d="M-80,255 C240,320 500,195 840,265 C1130,325 1310,210 1520,270 L1520,340 C1290,285 1080,375 800,315 C480,250 220,365 -80,305 Z"
             fill="#56A88B"
-            fillOpacity="0.28"
+            fillOpacity="0.22"
           />
           <path
-            d="M-80,210 C220,110 470,295 790,190 C1090,90 1280,255 1520,165"
+            d="M-80,285 C220,210 470,350 790,265 C1090,195 1280,315 1520,245"
             fill="none"
             stroke="#2B7E62"
-            strokeWidth="2.5"
-            strokeOpacity="0.42"
-          />
-
-          {/* Střední plynulé vlnění přes stránku */}
-          <path
-            d="M-100,340 C210,445 480,235 810,345 C1110,445 1290,265 1540,360 L1540,495 C1240,395 990,535 680,435 C370,335 150,515 -100,420 Z"
-            fill="#7FC1A9"
-            fillOpacity="0.34"
-          />
-          <path
-            d="M-80,380 C250,275 530,475 860,360 C1150,260 1330,420 1520,330"
-            fill="none"
-            stroke="#246F56"
-            strokeWidth="2"
-            strokeOpacity="0.35"
-          />
-          <path
-            d="M-80,555 C240,655 520,465 840,575 C1140,675 1310,505 1520,595"
-            fill="none"
-            stroke="#348B6E"
             strokeWidth="2.5"
             strokeOpacity="0.38"
           />
 
+          {/* Střední plynulé vlnění přes stránku */}
+          <path
+            d="M-100,410 C210,510 480,315 810,415 C1110,510 1290,340 1540,430 L1540,555 C1240,460 990,590 680,495 C370,400 150,570 -100,480 Z"
+            fill="#7FC1A9"
+            fillOpacity="0.32"
+          />
+          <path
+            d="M-80,445 C250,345 530,535 860,425 C1150,330 1330,480 1520,395"
+            fill="none"
+            stroke="#246F56"
+            strokeWidth="2"
+            strokeOpacity="0.32"
+          />
+          <path
+            d="M-80,600 C240,695 520,510 840,615 C1140,710 1310,545 1520,630"
+            fill="none"
+            stroke="#348B6E"
+            strokeWidth="2.5"
+            strokeOpacity="0.36"
+          />
+
           {/* Spodní výraznější zelené vlny */}
           <path
-            d="M-80,685 C230,575 510,765 840,645 C1140,535 1320,710 1520,610 L1520,920 L-80,920 Z"
+            d="M-80,705 C230,600 510,780 840,665 C1140,560 1320,725 1520,630 L1520,920 L-80,920 Z"
             fill="#8ACAB2"
             fillOpacity="0.44"
           />
           <path
-            d="M-80,775 C270,680 540,860 880,755 C1160,665 1330,810 1520,730 L1520,920 L-80,920 Z"
+            d="M-80,790 C270,695 540,865 880,765 C1160,675 1330,815 1520,740 L1520,920 L-80,920 Z"
             fill="#3B8E71"
             fillOpacity="0.32"
           />
           <path
-            d="M-80,735 C250,835 540,650 870,765 C1160,865 1330,700 1520,785"
+            d="M-80,750 C250,845 540,665 870,775 C1160,875 1330,715 1520,795"
             fill="none"
             stroke="#1F6B52"
             strokeWidth="2.5"
@@ -1426,7 +1426,7 @@ export default function App() {
       <main className="relative z-10 flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-9">
         <div className="mb-6 sm:mb-8 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-[#355A4E]">
+            <p className="text-sm font-medium text-[#1D4B3C]">
               Malý experimentální prototyp pro překonání prvotního odkládání
               úkolů.
             </p>

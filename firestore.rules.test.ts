@@ -64,7 +64,7 @@ export function simulateInterviewCreateAllowed(
   if (typeof payload.taskStructure !== "string" || payload.taskStructure.length > 4000) {
     return false;
   }
-  if (!Array.isArray(payload.messages) || payload.messages.length > 120) return false;
+  if (!Array.isArray(payload.messages) || payload.messages.length > 500) return false;
   if (typeof payload.completed !== "boolean") return false;
   if (typeof payload.targetDate !== "string" || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(payload.targetDate)) {
     return false;
