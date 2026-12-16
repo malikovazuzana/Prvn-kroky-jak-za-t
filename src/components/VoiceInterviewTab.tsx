@@ -134,11 +134,11 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
   const [interviewStarted, setInterviewStarted] = useState(false);
   const [loadingAI, setLoadingAI] = useState(false);
   const [transcribingTarget, setTranscribingTarget] = useState<
-    "structure" | "reply" | null
+    "reply" | null
   >(null);
-  const [recordingTarget, setRecordingTarget] = useState<
-    "structure" | "reply" | null
-  >(null);
+  const [recordingTarget, setRecordingTarget] = useState<"reply" | null>(
+    null
+  );
   const [recordingSeconds, setRecordingSeconds] = useState(0);
 
   const [readAloud, setReadAloud] = useState(true);
@@ -641,7 +641,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     handleStartNewSession();
   };
 
-  const handleToggleRecording = async (target: "structure" | "reply") => {
+  const handleToggleRecording = async (target: "reply") => {
     hasUserInteractedRef.current = true;
     setError(null);
     setMicNotice(null);
@@ -756,7 +756,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
   const transcribeAndApply = async (
     blob: Blob,
     mimeType: string,
-    target: "structure" | "reply",
+    target: "reply",
     requestSessionId = sessionIdRef.current
   ) => {
     setTranscribingTarget(target);
@@ -780,20 +780,14 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
         return;
       }
 
-      if (target === "structure") {
-        setTaskStructure((prev) =>
-          prev.trim() ? `${prev.trim()}\n${transcript}` : transcript
-        );
-      } else {
-        setInterviewStarted(true);
-        setLastInputWasVoice(true);
-        const nextMessages: InterviewMessage[] = [
-          ...messages,
-          { role: "user", text: transcript },
-        ];
-        setMessages(nextMessages);
-        void callInterviewApi(nextMessages, false, true);
-      }
+      setInterviewStarted(true);
+      setLastInputWasVoice(true);
+      const nextMessages: InterviewMessage[] = [
+        ...messages,
+        { role: "user", text: transcript },
+      ];
+      setMessages(nextMessages);
+      void callInterviewApi(nextMessages, false, true);
     } catch (err) {
       if (sessionIdRef.current !== requestSessionId) return;
       setMicNotice(
@@ -991,51 +985,18 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
               1. Zadání úkolu (volitelné)
             </h2>
             <p className="mt-1.5 text-sm text-[#355A4E] leading-relaxed">
-              Můžete předem napsat nebo mikrofonem nadiktovat úkol či jeho
-              osnovu — anebo nechte pole prázdné a vše AI řekněte rovnou v
-              rozhovoru.
+              Můžete předem napsat úkol či jeho osnovu — anebo nechte pole
+              prázdné a vše AI řekněte či napište rovnou v rozhovoru.
             </p>
           </div>
 
           <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label
-                htmlFor="interview-task-structure"
-                className="text-sm font-medium text-[#12382D]"
-              >
-                Úkol nebo celá jeho struktura / části
-              </label>
-
-              <button
-                type="button"
-                onClick={() => void handleToggleRecording("structure")}
-                disabled={transcribingTarget === "structure" || loadingAI}
-                className={`inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
-                  recordingTarget === "structure"
-                    ? "bg-[#196B4F] border-[#13543E] text-white"
-                    : "bg-[#D5ECE2] border-[#B2D7C8] text-[#123B2E] hover:bg-[#C3E4D6]"
-                } disabled:opacity-60`}
-              >
-                {transcribingTarget === "structure" ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Přepisuji hlas…</span>
-                  </>
-                ) : recordingTarget === "structure" ? (
-                  <>
-                    <Square className="w-3 h-3 fill-current" />
-                    <span className="tabular-nums">
-                      Zastavit ({formatRecordingSeconds(recordingSeconds)})
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <Mic className="w-3.5 h-3.5" />
-                    <span>Nadiktovat mikrofonem</span>
-                  </>
-                )}
-              </button>
-            </div>
+            <label
+              htmlFor="interview-task-structure"
+              className="block text-sm font-medium text-[#12382D]"
+            >
+              Úkol nebo celá jeho struktura / části
+            </label>
 
             <textarea
               id="interview-task-structure"
@@ -1045,7 +1006,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                 setTaskStructure(e.target.value);
                 if (error) setError(null);
               }}
-              placeholder="Napište nebo nadiktujte úkol i jeho jednotlivé části (např. kapitoly práce, body prezentace, nebo co všechno Vás čeká)…"
+              placeholder="Napište úkol i jeho jednotlivé části (např. kapitoly práce, body prezentace, nebo co všechno Vás čeká)…"
               className="w-full rounded-lg border border-[#B5D7C9] bg-[#F5FBF8] px-3.5 py-2.5 text-sm text-[#0E2B22] placeholder:text-[#6E9285] focus:border-[#62B596] focus:outline-none focus:ring-2 focus:ring-[#62B596]/25 transition-colors resize-y leading-relaxed"
             />
 
