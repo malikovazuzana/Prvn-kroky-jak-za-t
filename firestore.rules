@@ -143,6 +143,37 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidDayCheckSession(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'tasksText', 'capacity', 'result', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'tasksText', 'capacity', 'result', 'userVerdict', 'itemChoices', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && data.tasksText is string
+        && data.tasksText.size() >= 1
+        && data.tasksText.size() <= 4000
+        && data.capacity is string
+        && data.capacity.size() >= 1
+        && data.capacity.size() <= 120
+        && data.result is map
+        && data.result.keys().hasAll(['workloadLevel', 'overallVerdict', 'schedule', 'gentleTip'])
+        && data.result.workloadLevel in ['lehky', 'primereny', 'pretizeny']
+        && data.result.overallVerdict is string
+        && data.result.overallVerdict.size() <= 1000
+        && data.result.gentleTip is string
+        && data.result.gentleTip.size() <= 600
+        && data.result.schedule is list
+        && data.result.schedule.size() <= 40
+        && (!('userVerdict' in data) || (data.userVerdict is string && data.userVerdict.size() <= 40))
+        && (!('itemChoices' in data) || (data.itemChoices is map && data.itemChoices.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -258,6 +289,31 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['task', 'availableTime', 'energy', 'obstacle', 'encouragement', 'steps', 'round', 'targetDate', 'completed', 'updatedAt'])
           );
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(sessionId);
+      }
+
+      match /dayChecks/{dayCheckId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(dayCheckId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(dayCheckId)
+          && isValidDayCheckSession(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(dayCheckId)
+          && isValidDayCheckSession(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['userVerdict', 'itemChoices', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'tasksText', 'capacity', 'result', 'userVerdict', 'itemChoices', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(dayCheckId);
       }
     }
   }

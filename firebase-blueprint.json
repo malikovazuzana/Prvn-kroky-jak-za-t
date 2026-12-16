@@ -279,6 +279,63 @@
         }
       },
       "required": ["ownerId", "task", "availableTime", "energy", "obstacle", "encouragement", "steps", "round", "targetDate", "completed", "createdAt", "updatedAt"]
+    },
+    "DayCheckSession": {
+      "title": "DayCheckSession",
+      "description": "Uložená kontrola denního plánu ze záložky Kontrola denního plánu.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID vlastníka kontroly dne."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Krátký název denního plánu."
+        },
+        "tasksText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "Zadané povinnosti a úkoly dne."
+        },
+        "capacity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Zvolená denní kapacita."
+        },
+        "result": {
+          "type": "object",
+          "description": "Výsledek rozvržení dne od AI."
+        },
+        "userVerdict": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Uživatelovo vlastní zhodnocení dne."
+        },
+        "itemChoices": {
+          "type": "object",
+          "description": "Rozhodnutí uživatele u jednotlivých bodů (today/later)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Čas vytvoření."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Čas poslední úpravy."
+        }
+      },
+      "required": ["ownerId", "title", "tasksText", "capacity", "result", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -301,6 +358,10 @@
     "/users/{userId}/starterSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/StarterSession" },
       "description": "Rozpracované postupy ze záložky Pomoc se začátkem úkolu ukládané přes více dní."
+    },
+    "/users/{userId}/dayChecks/{dayCheckId}": {
+      "schema": { "$ref": "#/entities/DayCheckSession" },
+      "description": "Uložené kontroly denního plánu uživatele."
     }
   }
 }

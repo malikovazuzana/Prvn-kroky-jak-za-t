@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import {
   collection,
@@ -35,6 +35,9 @@ import {
 import {
   type ActiveTab,
   DEFAULT_TODO_COLOR,
+  type DayCheckResponse,
+  type DayCheckSession,
+  type DayScheduleItem,
   type EnergyLevel,
   type InterviewFocusItem,
   type InterviewMessage,
@@ -45,6 +48,7 @@ import {
   type SavedResourceItem,
   type StarterSession,
   type TodoItem,
+  type WorkloadLevel,
   getTodayDateString,
 } from "./types";
 
@@ -52,6 +56,19 @@ const TODOS_STORAGE_KEY = "prvni-krok-todos-v1";
 const NOTES_STORAGE_KEY = "prvni-krok-notes-v1";
 const INTERVIEWS_STORAGE_KEY = "prvni-krok-interviews-v1";
 const STARTERS_STORAGE_KEY = "prvni-krok-starters-v1";
+const DAY_CHECKS_STORAGE_KEY = "prvni-krok-day-checks-v1";
+
+function writeLocalArray(key: string, items: unknown[]) {
+  try {
+    if (items.length === 0) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, JSON.stringify(items));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function sanitizeDateStr(dateStr?: string): string {
   if (dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
@@ -191,6 +208,69 @@ function sanitizeMicroSteps(raw: unknown): MicroStep[] {
     }));
 }
 
+function sanitizeWorkloadLevel(value: unknown): WorkloadLevel {
+  if (value === "lehky" || value === "pretizeny") return value;
+  return "primereny";
+}
+
+function sanitizeDaySchedule(raw: unknown): DayScheduleItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(0, 40)
+    .filter(
+      (s): s is Record<string, unknown> =>
+        typeof s === "object" &&
+        s !== null &&
+        typeof s.task === "string" &&
+        s.task.trim().length > 0
+    )
+    .map((s) => ({
+      timeSlot:
+        typeof s.timeSlot === "string"
+          ? s.timeSlot.trim().slice(0, 80)
+          : "Během dne",
+      task: String(s.task).trim().slice(0, 300),
+      advice:
+        typeof s.advice === "string" ? s.advice.trim().slice(0, 500) : "",
+      adviceType:
+        s.adviceType === "zvazit_odlozeni"
+          ? "zvazit_odlozeni"
+          : "doporucuji_dnes",
+    }));
+}
+
+function sanitizeDayCheckResult(raw: unknown): DayCheckResponse | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const schedule = sanitizeDaySchedule(r.schedule);
+  return {
+    workloadLevel: sanitizeWorkloadLevel(r.workloadLevel),
+    overallVerdict:
+      typeof r.overallVerdict === "string" && r.overallVerdict.trim()
+        ? r.overallVerdict.trim().slice(0, 1000)
+        : "Rozhodnutí, co dnes stihnete, je vždy na vás.",
+    schedule,
+    gentleTip:
+      typeof r.gentleTip === "string" ? r.gentleTip.trim().slice(0, 600) : "",
+  };
+}
+
+function sanitizeItemChoices(
+  raw: unknown
+): Record<string, "today" | "later"> {
+  if (!raw || typeof raw !== "object") return {};
+  const result: Record<string, "today" | "later"> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(
+    0,
+    40
+  )) {
+    if (v === "today" || v === "later") {
+      result[String(k).slice(0, 12)] = v;
+    }
+  }
+  return result;
+}
+
 function loadLocalTodos(): TodoItem[] {
   const today = getTodayDateString();
   try {
@@ -328,6 +408,53 @@ function loadLocalStarters(): StarterSession[] {
   }
 }
 
+function loadLocalDayChecks(): DayCheckSession[] {
+  try {
+    const raw = window.localStorage.getItem(DAY_CHECKS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is Record<string, unknown> =>
+          typeof item === "object" &&
+          item !== null &&
+          typeof item.id === "string" &&
+          typeof item.tasksText === "string"
+      )
+      .map((item) => {
+        const res = sanitizeDayCheckResult(item.result);
+        if (!res) return null;
+        return {
+          id: String(item.id),
+          title:
+            typeof item.title === "string" && item.title.trim()
+              ? item.title.trim().slice(0, 200)
+              : "Denní plán",
+          tasksText: String(item.tasksText).slice(0, 4000),
+          capacity:
+            typeof item.capacity === "string" && item.capacity.trim()
+              ? item.capacity.trim().slice(0, 120)
+              : "Běžný den (normální kapacita)",
+          result: res,
+          userVerdict:
+            typeof item.userVerdict === "string"
+              ? item.userVerdict.slice(0, 40)
+              : null,
+          itemChoices: sanitizeItemChoices(item.itemChoices),
+          createdAt:
+            typeof item.createdAt === "number" ? item.createdAt : Date.now(),
+          updatedAt:
+            typeof item.updatedAt === "number" ? item.updatedAt : Date.now(),
+        } as DayCheckSession;
+      })
+      .filter((s): s is DayCheckSession => s !== null && s.tasksText.trim().length > 0)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  } catch {
+    return [];
+  }
+}
+
 function makeDocId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -347,12 +474,17 @@ export default function App() {
     useState<InterviewSession[]>(loadLocalInterviews);
   const [localStarters, setLocalStarters] =
     useState<StarterSession[]>(loadLocalStarters);
+  const [localDayChecks, setLocalDayChecks] =
+    useState<DayCheckSession[]>(loadLocalDayChecks);
 
   const [cloudTodos, setCloudTodos] = useState<TodoItem[]>([]);
   const [cloudNotes, setCloudNotes] = useState<SavedResource[]>([]);
   const [cloudInterviews, setCloudInterviews] = useState<InterviewSession[]>([]);
   const [cloudStarters, setCloudStarters] = useState<StarterSession[]>([]);
+  const [cloudDayChecks, setCloudDayChecks] = useState<DayCheckSession[]>([]);
   const [cloudError, setCloudError] = useState<string | null>(null);
+
+  const deletedSessionIdsRef = useRef<Set<string>>(new Set());
 
   const reportCloudIssue = useCallback(
     (error: unknown, operation: string, path: string) => {
@@ -365,53 +497,37 @@ export default function App() {
   );
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(TODOS_STORAGE_KEY, JSON.stringify(localTodos));
-    } catch {
-      // Ignore storage quota errors
-    }
+    writeLocalArray(TODOS_STORAGE_KEY, localTodos);
   }, [localTodos]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(localNotes));
-    } catch {
-      // Ignore storage quota errors
-    }
+    writeLocalArray(NOTES_STORAGE_KEY, localNotes);
   }, [localNotes]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        INTERVIEWS_STORAGE_KEY,
-        JSON.stringify(localInterviews)
-      );
-    } catch {
-      // Ignore storage quota errors
-    }
+    writeLocalArray(INTERVIEWS_STORAGE_KEY, localInterviews);
   }, [localInterviews]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        STARTERS_STORAGE_KEY,
-        JSON.stringify(localStarters)
-      );
-    } catch {
-      // Ignore storage quota errors
-    }
+    writeLocalArray(STARTERS_STORAGE_KEY, localStarters);
   }, [localStarters]);
+
+  useEffect(() => {
+    writeLocalArray(DAY_CHECKS_STORAGE_KEY, localDayChecks);
+  }, [localDayChecks]);
 
   const migrateGuestDataIfNeeded = useCallback(async (signedUser: User) => {
     const guestTodos = loadLocalTodos();
     const guestNotes = loadLocalNotes();
     const guestInterviews = loadLocalInterviews();
     const guestStarters = loadLocalStarters();
+    const guestDayChecks = loadLocalDayChecks();
     if (
       guestTodos.length === 0 &&
       guestNotes.length === 0 &&
       guestInterviews.length === 0 &&
-      guestStarters.length === 0
+      guestStarters.length === 0 &&
+      guestDayChecks.length === 0
     ) {
       return;
     }
@@ -522,11 +638,41 @@ export default function App() {
         });
       }
 
+      for (const dc of guestDayChecks.slice(0, 10)) {
+        if (!dc.tasksText.trim()) continue;
+        const safeId =
+          dc.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100) ||
+          makeDocId("dc");
+        const ref = doc(db, "users", uid, "dayChecks", safeId);
+        const payload: Record<string, unknown> = {
+          ownerId: uid,
+          title: (dc.title.trim() || "Denní plán").slice(0, 200),
+          tasksText: dc.tasksText.slice(0, 4000),
+          capacity: dc.capacity.slice(0, 120),
+          result: dc.result,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (dc.userVerdict) {
+          payload.userVerdict = dc.userVerdict.slice(0, 40);
+        }
+        if (dc.itemChoices && Object.keys(dc.itemChoices).length > 0) {
+          payload.itemChoices = sanitizeItemChoices(dc.itemChoices);
+        }
+        batch.set(ref, payload);
+      }
+
       await batch.commit();
       setLocalTodos([]);
       setLocalNotes([]);
       setLocalInterviews([]);
       setLocalStarters([]);
+      setLocalDayChecks([]);
+      writeLocalArray(TODOS_STORAGE_KEY, []);
+      writeLocalArray(NOTES_STORAGE_KEY, []);
+      writeLocalArray(INTERVIEWS_STORAGE_KEY, []);
+      writeLocalArray(STARTERS_STORAGE_KEY, []);
+      writeLocalArray(DAY_CHECKS_STORAGE_KEY, []);
     } catch (error) {
       reportCloudIssue(error, OperationType.WRITE, `users/${uid}/migration`);
     }
@@ -537,6 +683,8 @@ export default function App() {
       setUser(currentUser);
       setAuthReady(true);
       setCloudError(null);
+      setPrefillTask(null);
+      setPrefillDayTasks(null);
       if (currentUser) {
         const fallbackName =
           currentUser.displayName ||
@@ -556,6 +704,7 @@ export default function App() {
         setCloudNotes([]);
         setCloudInterviews([]);
         setCloudStarters([]);
+        setCloudDayChecks([]);
       }
     });
     return unsubscribe;
@@ -770,10 +919,67 @@ export default function App() {
     return unsubscribe;
   }, [authReady, uid, reportCloudIssue]);
 
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const dayChecksPath = `users/${uid}/dayChecks`;
+    const dayChecksQuery = query(
+      collection(db, "users", uid, "dayChecks"),
+      where("ownerId", "==", uid),
+      limit(20)
+    );
+
+    const unsubscribe = onSnapshot(
+      dayChecksQuery,
+      (snapshot) => {
+        const items: DayCheckSession[] = snapshot.docs
+          .map((docSnap): DayCheckSession | null => {
+            const d = docSnap.data();
+            const res = sanitizeDayCheckResult(d.result);
+            if (!res) return null;
+            const createdMillis =
+              typeof d.createdAt?.toMillis === "function"
+                ? d.createdAt.toMillis()
+                : Date.now();
+            const updatedMillis =
+              typeof d.updatedAt?.toMillis === "function"
+                ? d.updatedAt.toMillis()
+                : createdMillis;
+            return {
+              id: docSnap.id,
+              title: typeof d.title === "string" ? d.title : "Denní plán",
+              tasksText: typeof d.tasksText === "string" ? d.tasksText : "",
+              capacity:
+                typeof d.capacity === "string"
+                  ? d.capacity
+                  : "Běžný den (normální kapacita)",
+              result: res,
+              userVerdict:
+                typeof d.userVerdict === "string" ? d.userVerdict : null,
+              itemChoices: sanitizeItemChoices(d.itemChoices),
+              createdAt: createdMillis,
+              updatedAt: updatedMillis,
+            };
+          })
+          .filter(
+            (s): s is DayCheckSession =>
+              s !== null && s.tasksText.trim().length > 0
+          )
+          .sort((a, b) => b.updatedAt - a.updatedAt);
+        setCloudDayChecks(items);
+      },
+      (error) => {
+        reportCloudIssue(error, OperationType.LIST, dayChecksPath);
+      }
+    );
+
+    return unsubscribe;
+  }, [authReady, uid, reportCloudIssue]);
+
   const todos = uid ? cloudTodos : localTodos;
   const notes = uid ? cloudNotes : localNotes;
   const interviews = uid ? cloudInterviews : localInterviews;
   const starterSessions = uid ? cloudStarters : localStarters;
+  const dayCheckSessions = uid ? cloudDayChecks : localDayChecks;
 
   const handleAddTodo = async (
     text: string,
@@ -935,7 +1141,11 @@ export default function App() {
       return;
     }
 
-    setLocalTodos((prev) => prev.filter((item) => item.id !== id));
+    setLocalTodos((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      writeLocalArray(TODOS_STORAGE_KEY, next);
+      return next;
+    });
   };
 
   const handleClearCompleted = async (dateFilter?: string) => {
@@ -956,11 +1166,13 @@ export default function App() {
       return;
     }
 
-    setLocalTodos((prev) =>
-      prev.filter(
+    setLocalTodos((prev) => {
+      const next = prev.filter(
         (item) => !(item.completed && (!dateFilter || item.dueDate === dateFilter))
-      )
-    );
+      );
+      writeLocalArray(TODOS_STORAGE_KEY, next);
+      return next;
+    });
   };
 
   const handleSaveNote = async (note: {
@@ -1027,7 +1239,11 @@ export default function App() {
       }
       return;
     }
-    setLocalNotes((prev) => prev.filter((item) => item.id !== id));
+    setLocalNotes((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      writeLocalArray(NOTES_STORAGE_KEY, next);
+      return next;
+    });
   };
 
   const handleSaveInterviewSession = async (sessionInput: {
@@ -1043,6 +1259,9 @@ export default function App() {
       sessionInput.id
         ?.replace(/[^a-zA-Z0-9_-]/g, "")
         .slice(0, 100) || makeDocId("iv");
+    if (deletedSessionIdsRef.current.has(safeId)) {
+      return safeId;
+    }
     const safeTitle = (sessionInput.title.trim() || "Rozhovor").slice(0, 200);
     const safeStructure = (sessionInput.taskStructure || "").slice(0, 4000);
     const safeMessages = sanitizeInterviewMessages(sessionInput.messages);
@@ -1069,6 +1288,7 @@ export default function App() {
           uid,
           user?.displayName || user?.email?.split("@")[0] || "Uživatel"
         );
+        if (deletedSessionIdsRef.current.has(safeId)) return safeId;
         if (existsInCloud) {
           await updateDoc(doc(db, "users", uid, "interviews", safeId), updatePayload);
         } else {
@@ -1091,6 +1311,7 @@ export default function App() {
 
     const now = Date.now();
     setLocalInterviews((prev) => {
+      if (deletedSessionIdsRef.current.has(safeId)) return prev;
       const existing = prev.find((s) => s.id === safeId);
       const updated: InterviewSession = {
         id: safeId,
@@ -1103,12 +1324,15 @@ export default function App() {
         createdAt: existing ? existing.createdAt : now,
         updatedAt: now,
       };
-      return [updated, ...prev.filter((s) => s.id !== safeId)].slice(0, 20);
+      const next = [updated, ...prev.filter((s) => s.id !== safeId)].slice(0, 20);
+      writeLocalArray(INTERVIEWS_STORAGE_KEY, next);
+      return next;
     });
     return safeId;
   };
 
   const handleDeleteInterviewSession = async (id: string) => {
+    deletedSessionIdsRef.current.add(id);
     if (uid) {
       const path = `users/${uid}/interviews/${id}`;
       try {
@@ -1118,7 +1342,32 @@ export default function App() {
       }
       return;
     }
-    setLocalInterviews((prev) => prev.filter((item) => item.id !== id));
+    setLocalInterviews((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      writeLocalArray(INTERVIEWS_STORAGE_KEY, next);
+      return next;
+    });
+  };
+
+  const handleClearAllInterviews = async () => {
+    for (const s of interviews) {
+      deletedSessionIdsRef.current.add(s.id);
+    }
+    if (uid) {
+      if (cloudInterviews.length === 0) return;
+      try {
+        const batch = writeBatch(db);
+        for (const item of cloudInterviews) {
+          batch.delete(doc(db, "users", uid, "interviews", item.id));
+        }
+        await batch.commit();
+      } catch (error) {
+        reportCloudIssue(error, OperationType.DELETE, `users/${uid}/interviews`);
+      }
+      return;
+    }
+    writeLocalArray(INTERVIEWS_STORAGE_KEY, []);
+    setLocalInterviews([]);
   };
 
   const handleSaveStarterSession = async (sessionInput: {
@@ -1143,6 +1392,9 @@ export default function App() {
       sessionInput.id
         ?.replace(/[^a-zA-Z0-9_-]/g, "")
         .slice(0, 100) || makeDocId("st");
+    if (deletedSessionIdsRef.current.has(safeId)) {
+      return safeId;
+    }
     const safeTime =
       sessionInput.availableTime.trim().slice(0, 60) || "20 min";
     const safeEnergy = sanitizeEnergyLevel(sessionInput.energy);
@@ -1172,6 +1424,7 @@ export default function App() {
           uid,
           user?.displayName || user?.email?.split("@")[0] || "Uživatel"
         );
+        if (deletedSessionIdsRef.current.has(safeId)) return safeId;
         if (existsInCloud) {
           await updateDoc(
             doc(db, "users", uid, "starterSessions", safeId),
@@ -1197,6 +1450,7 @@ export default function App() {
 
     const now = Date.now();
     setLocalStarters((prev) => {
+      if (deletedSessionIdsRef.current.has(safeId)) return prev;
       const existing = prev.find((s) => s.id === safeId);
       const updated: StarterSession = {
         id: safeId,
@@ -1212,12 +1466,15 @@ export default function App() {
         createdAt: existing ? existing.createdAt : now,
         updatedAt: now,
       };
-      return [updated, ...prev.filter((s) => s.id !== safeId)].slice(0, 20);
+      const next = [updated, ...prev.filter((s) => s.id !== safeId)].slice(0, 20);
+      writeLocalArray(STARTERS_STORAGE_KEY, next);
+      return next;
     });
     return safeId;
   };
 
   const handleDeleteStarterSession = async (id: string) => {
+    deletedSessionIdsRef.current.add(id);
     if (uid) {
       const path = `users/${uid}/starterSessions/${id}`;
       try {
@@ -1227,7 +1484,186 @@ export default function App() {
       }
       return;
     }
-    setLocalStarters((prev) => prev.filter((item) => item.id !== id));
+    setLocalStarters((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      writeLocalArray(STARTERS_STORAGE_KEY, next);
+      return next;
+    });
+  };
+
+  const handleClearAllStarters = async () => {
+    for (const s of starterSessions) {
+      deletedSessionIdsRef.current.add(s.id);
+    }
+    if (uid) {
+      if (cloudStarters.length === 0) return;
+      try {
+        const batch = writeBatch(db);
+        for (const item of cloudStarters) {
+          batch.delete(doc(db, "users", uid, "starterSessions", item.id));
+        }
+        await batch.commit();
+      } catch (error) {
+        reportCloudIssue(
+          error,
+          OperationType.DELETE,
+          `users/${uid}/starterSessions`
+        );
+      }
+      return;
+    }
+    writeLocalArray(STARTERS_STORAGE_KEY, []);
+    setLocalStarters([]);
+  };
+
+  const handleSaveDayCheckSession = async (sessionInput: {
+    id?: string;
+    title: string;
+    tasksText: string;
+    capacity: string;
+    result: DayCheckResponse;
+    userVerdict?: string | null;
+    itemChoices?: Record<string, "today" | "later">;
+  }): Promise<string> => {
+    const safeId =
+      sessionInput.id
+        ?.replace(/[^a-zA-Z0-9_-]/g, "")
+        .slice(0, 100) || makeDocId("dc");
+    if (deletedSessionIdsRef.current.has(safeId)) {
+      return safeId;
+    }
+    const safeTasksText = sessionInput.tasksText.trim().slice(0, 4000);
+    if (!safeTasksText) return safeId;
+    const safeTitle = (sessionInput.title.trim() || "Denní plán").slice(0, 200);
+    const safeCapacity = (
+      sessionInput.capacity.trim() || "Běžný den (normální kapacita)"
+    ).slice(0, 120);
+    const safeResult = sanitizeDayCheckResult(sessionInput.result);
+    if (!safeResult) return safeId;
+    const safeVerdict =
+      typeof sessionInput.userVerdict === "string"
+        ? sessionInput.userVerdict.slice(0, 40)
+        : undefined;
+    const safeChoices = sanitizeItemChoices(sessionInput.itemChoices);
+
+    if (uid) {
+      const path = `users/${uid}/dayChecks/${safeId}`;
+      const existsInCloud = cloudDayChecks.some((s) => s.id === safeId);
+      const updatePayload: Record<string, unknown> = {
+        title: safeTitle,
+        tasksText: safeTasksText,
+        capacity: safeCapacity,
+        result: safeResult,
+        itemChoices: safeChoices,
+        updatedAt: serverTimestamp(),
+      };
+      if (safeVerdict !== undefined) {
+        updatePayload.userVerdict = safeVerdict;
+      }
+
+      try {
+        await ensureUserProfile(
+          uid,
+          user?.displayName || user?.email?.split("@")[0] || "Uživatel"
+        );
+        if (deletedSessionIdsRef.current.has(safeId)) return safeId;
+        if (existsInCloud) {
+          await updateDoc(
+            doc(db, "users", uid, "dayChecks", safeId),
+            updatePayload
+          );
+        } else {
+          await setDoc(doc(db, "users", uid, "dayChecks", safeId), {
+            ownerId: uid,
+            ...updatePayload,
+            createdAt: serverTimestamp(),
+          });
+        }
+        setCloudError(null);
+      } catch (error) {
+        reportCloudIssue(
+          error,
+          existsInCloud ? OperationType.UPDATE : OperationType.CREATE,
+          path
+        );
+      }
+      return safeId;
+    }
+
+    const now = Date.now();
+    setLocalDayChecks((prev) => {
+      if (deletedSessionIdsRef.current.has(safeId)) return prev;
+      const existing = prev.find((s) => s.id === safeId);
+      const updated: DayCheckSession = {
+        id: safeId,
+        title: safeTitle,
+        tasksText: safeTasksText,
+        capacity: safeCapacity,
+        result: safeResult,
+        userVerdict: safeVerdict ?? null,
+        itemChoices: safeChoices,
+        createdAt: existing ? existing.createdAt : now,
+        updatedAt: now,
+      };
+      const next = [updated, ...prev.filter((s) => s.id !== safeId)].slice(0, 20);
+      writeLocalArray(DAY_CHECKS_STORAGE_KEY, next);
+      return next;
+    });
+    return safeId;
+  };
+
+  const handleDeleteDayCheckSession = async (id: string) => {
+    deletedSessionIdsRef.current.add(id);
+    if (uid) {
+      const path = `users/${uid}/dayChecks/${id}`;
+      try {
+        await deleteDoc(doc(db, "users", uid, "dayChecks", id));
+      } catch (error) {
+        reportCloudIssue(error, OperationType.DELETE, path);
+      }
+      return;
+    }
+    setLocalDayChecks((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      writeLocalArray(DAY_CHECKS_STORAGE_KEY, next);
+      return next;
+    });
+  };
+
+  const handleClearAllDayChecks = async () => {
+    for (const s of dayCheckSessions) {
+      deletedSessionIdsRef.current.add(s.id);
+    }
+    if (uid) {
+      if (cloudDayChecks.length === 0) return;
+      try {
+        const batch = writeBatch(db);
+        for (const item of cloudDayChecks) {
+          batch.delete(doc(db, "users", uid, "dayChecks", item.id));
+        }
+        await batch.commit();
+      } catch (error) {
+        reportCloudIssue(error, OperationType.DELETE, `users/${uid}/dayChecks`);
+      }
+      return;
+    }
+    writeLocalArray(DAY_CHECKS_STORAGE_KEY, []);
+    setLocalDayChecks([]);
+  };
+
+  const handleClearAllGuestBrowserData = () => {
+    writeLocalArray(TODOS_STORAGE_KEY, []);
+    writeLocalArray(NOTES_STORAGE_KEY, []);
+    writeLocalArray(INTERVIEWS_STORAGE_KEY, []);
+    writeLocalArray(STARTERS_STORAGE_KEY, []);
+    writeLocalArray(DAY_CHECKS_STORAGE_KEY, []);
+    setLocalTodos([]);
+    setLocalNotes([]);
+    setLocalInterviews([]);
+    setLocalStarters([]);
+    setLocalDayChecks([]);
+    setPrefillTask(null);
+    setPrefillDayTasks(null);
   };
 
   const handleContinueWithTask = (taskTitle?: string) => {
@@ -1321,7 +1757,7 @@ export default function App() {
       </div>
 
       <header className="relative z-10 bg-[#E7F4EE]/90 backdrop-blur-[2px] border-b border-[#C7E2D6]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
           <a
             href="#top"
             onClick={(e) => {
@@ -1423,7 +1859,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="relative z-10 flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-9">
+      <main className="relative z-10 flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-9">
         <div className="mb-6 sm:mb-8 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm font-medium text-[#1D4B3C]">
@@ -1432,8 +1868,8 @@ export default function App() {
             </p>
 
             {authReady && !user && (
-              <p className="text-xs text-[#355A4E]">
-                Pracujete bez přihlášení ·{" "}
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#355A4E]">
+                <span>Pracujete bez přihlášení ·</span>
                 <button
                   type="button"
                   onClick={() => setAuthModalOpen(true)}
@@ -1441,13 +1877,26 @@ export default function App() {
                 >
                   Přihlásit přes Google pro uložení přes více dní
                 </button>
-              </p>
+                {(localTodos.length > 0 ||
+                  localNotes.length > 0 ||
+                  localInterviews.length > 0 ||
+                  localStarters.length > 0 ||
+                  localDayChecks.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={handleClearAllGuestBrowserData}
+                    className="px-2.5 py-1 rounded-md bg-[#E7F4EE] border border-[#BBDCD0] hover:bg-red-50 hover:border-red-200 hover:text-red-700 font-medium text-[#2A5849] transition-colors"
+                  >
+                    Vymazat vše z prohlížeče
+                  </button>
+                )}
+              </div>
             )}
 
             {authReady && user && (
               <p className="text-xs text-[#175B46] font-medium">
-                Přihlášený účet ({userLabel}) · Rozhovory, kroky i To-do
-                kalendář se ukládají pro pokračování přes více dní
+                Přihlášený účet ({userLabel}) · Každý uživatel má svá vlastní
+                oddělená data
               </p>
             )}
           </div>
@@ -1543,6 +1992,7 @@ export default function App() {
 
         {activeTab === "starter" && (
           <TaskStarterTab
+            key={`starter-${uid ?? "guest"}`}
             todos={todos}
             starterSessions={starterSessions}
             isSignedIn={Boolean(user)}
@@ -1552,6 +2002,7 @@ export default function App() {
             onDeleteStarterSession={(id) =>
               void handleDeleteStarterSession(id)
             }
+            onClearAllStarterSessions={() => void handleClearAllStarters()}
             onAddTodo={(text, source, meta, dueDate) =>
               void handleAddTodo(text, source, meta, dueDate)
             }
@@ -1564,6 +2015,7 @@ export default function App() {
 
         {activeTab === "todo" && (
           <TodoListTab
+            key={`todo-${uid ?? "guest"}`}
             todos={todos}
             onAddTodo={(text, source, meta, dueDate, time, color) =>
               void handleAddTodo(text, source, meta, dueDate, time, color)
@@ -1589,25 +2041,36 @@ export default function App() {
 
         {activeTab === "day-check" && (
           <DayCheckTab
+            key={`day-check-${uid ?? "guest"}`}
             todos={todos}
+            dayCheckSessions={dayCheckSessions}
+            isSignedIn={Boolean(user)}
             prefillDayTasks={prefillDayTasks}
             onClearPrefillDayTasks={() => setPrefillDayTasks(null)}
+            onSaveDayCheckSession={handleSaveDayCheckSession}
+            onDeleteDayCheckSession={(id) =>
+              void handleDeleteDayCheckSession(id)
+            }
+            onClearAllDayCheckSessions={() => void handleClearAllDayChecks()}
             onAddTodo={(text, source, meta, dueDate, time, color) =>
               void handleAddTodo(text, source, meta, dueDate, time, color)
             }
             onSaveNote={(note) => void handleSaveNote(note)}
             onContinueWithTask={handleContinueWithTask}
             onGoToNotes={() => setActiveTab("notes")}
+            onOpenAuth={() => setAuthModalOpen(true)}
           />
         )}
 
         {activeTab === "interview" && (
           <VoiceInterviewTab
+            key={`interview-${uid ?? "guest"}`}
             todos={todos}
             interviews={interviews}
             isSignedIn={Boolean(user)}
             onSaveInterview={handleSaveInterviewSession}
             onDeleteInterview={(id) => void handleDeleteInterviewSession(id)}
+            onClearAllInterviews={() => void handleClearAllInterviews()}
             onAddTodo={(text, source, meta, dueDate, time, color) =>
               void handleAddTodo(text, source, meta, dueDate, time, color)
             }
@@ -1620,6 +2083,7 @@ export default function App() {
 
         {activeTab === "notes" && (
           <SavedNotesTab
+            key={`notes-${uid ?? "guest"}`}
             notes={notes}
             todos={todos}
             isSignedIn={Boolean(user)}

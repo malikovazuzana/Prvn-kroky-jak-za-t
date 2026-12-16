@@ -75,6 +75,44 @@ export function simulateInterviewCreateAllowed(
   return true;
 }
 
+export function simulateDayCheckCreateAllowed(
+  ctx: RuleEvalContext,
+  payload: Record<string, unknown>
+): boolean {
+  if (!ctx.authUid || ctx.authUid !== ctx.pathUserId) return false;
+  if (!VALID_ID_RE.test(ctx.pathUserId) || !VALID_ID_RE.test(ctx.docId)) return false;
+  if (ctx.pathUserId.length > 128 || ctx.docId.length > 128) return false;
+
+  const keys = Object.keys(payload);
+  const required = [
+    "ownerId",
+    "title",
+    "tasksText",
+    "capacity",
+    "result",
+    "createdAt",
+    "updatedAt",
+  ];
+  const allowed = [...required, "userVerdict", "itemChoices"];
+  if (!required.every((k) => keys.includes(k))) return false;
+  if (!keys.every((k) => allowed.includes(k))) return false;
+  if (payload.ownerId !== ctx.authUid) return false;
+  if (typeof payload.title !== "string" || payload.title.length < 1 || payload.title.length > 200) {
+    return false;
+  }
+  if (typeof payload.tasksText !== "string" || payload.tasksText.length < 1 || payload.tasksText.length > 4000) {
+    return false;
+  }
+  if (typeof payload.capacity !== "string" || payload.capacity.length < 1 || payload.capacity.length > 120) {
+    return false;
+  }
+  if (!payload.result || typeof payload.result !== "object") return false;
+  if (payload.createdAt !== "SERVER_TIME" || payload.updatedAt !== "SERVER_TIME") {
+    return false;
+  }
+  return true;
+}
+
 export const dirtyDozenCases: Array<{
   name: string;
   ctx: RuleEvalContext;

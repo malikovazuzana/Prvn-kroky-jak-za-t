@@ -44,6 +44,7 @@ interface VoiceInterviewTabProps {
     summary?: InterviewSummary;
   }) => Promise<string>;
   onDeleteInterview: (id: string) => void;
+  onClearAllInterviews: () => void;
   onAddTodo: (
     text: string,
     sourceTask?: string,
@@ -115,6 +116,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
   isSignedIn,
   onSaveInterview,
   onDeleteInterview,
+  onClearAllInterviews,
   onAddTodo,
   onSaveNote,
   onGoToTodo,
@@ -360,7 +362,8 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     nextMessages: InterviewMessage[],
     nextSummary: InterviewSummary | null,
     completed: boolean,
-    explicitSessionId?: string | null
+    explicitSessionId?: string | null,
+    expectedSessionNonce?: number
   ) => {
     const title = deriveSessionTitle(structureText, nextMessages);
     const savedId = await onSaveInterview({
@@ -372,7 +375,12 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
       targetDate,
       ...(nextSummary ? { summary: nextSummary } : {}),
     });
-    setActiveSessionId(savedId);
+    if (
+      expectedSessionNonce === undefined ||
+      sessionIdRef.current === expectedSessionNonce
+    ) {
+      setActiveSessionId(savedId);
+    }
   };
 
   const saveInterviewSummaryNote = (
@@ -494,7 +502,8 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
         updatedMessages,
         nextSummary,
         Boolean((forceSummary || data.readyForSummary === true) && nextSummary),
-        sessionOverrideId
+        sessionOverrideId,
+        requestSessionId
       );
 
       if (speakReply && readAloud) {
@@ -847,110 +856,133 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
   }
 
   return (
-    <div className="space-y-6">
-      {(interviews.length > 0 || !isSignedIn) && (
-        <section
-          aria-label="Uložené rozhovory přes více dní"
-          className="bg-[#E7F4EE] border border-[#C7E2D6] rounded-xl px-5 py-4 space-y-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-0.5">
-              <p className="text-xs font-semibold text-[#0E2B22]">
-                {interviews.length > 0
-                  ? `Rozpracované a uložené rozhovory (${interviews.length})`
-                  : "Pokračování v rozhovoru přes více dní"}
-              </p>
-              <p className="text-[11px] text-[#355A4E]">
-                {isSignedIn
-                  ? "Váš postup v rozhovoru se automaticky ukládá k účtu — úkol můžete klidně dokončovat postupně několik dní."
-                  : "Rozhovor zůstává uložený v tomto prohlížeči. Pro synchronizaci přes více dní a zařízení se můžete přihlásit přes Google."}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {!isSignedIn && (
-                <button
-                  type="button"
-                  onClick={onOpenAuth}
-                  className="min-h-[34px] px-3 py-1 rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-xs font-semibold text-[#113D30] hover:bg-[#C3E4D6] transition-colors whitespace-nowrap"
-                >
-                  Přihlásit přes Google
-                </button>
-              )}
-
-              {(interviewStarted || activeSessionId !== null) && (
-                <button
-                  type="button"
-                  onClick={handleStartNewSession}
-                  disabled={loadingAI}
-                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-xs font-semibold text-[#0A2B21] hover:bg-[#8ED3B8] transition-colors whitespace-nowrap"
-                >
-                  <MessageSquarePlus className="w-3.5 h-3.5" />
-                  <span>+ Nový rozhovor</span>
-                </button>
-              )}
-            </div>
+    <div className="flex flex-col lg:flex-row gap-6 items-start">
+      <aside
+        aria-label="Panýlek uložených rozhovorů"
+        className="w-full lg:w-64 xl:w-72 shrink-0 bg-[#E7F4EE] border border-[#C7E2D6] rounded-xl p-4 space-y-3.5 lg:sticky lg:top-6"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-[#0E2B22]">
+              Rozhovory ({interviews.length})
+            </h2>
+            <p className="text-[11px] text-[#355A4E] mt-0.5">
+              {isSignedIn
+                ? "Uloženo k Vašemu účtu"
+                : "Uloženo jen v prohlížeči"}
+            </p>
           </div>
+        </div>
 
-          {interviews.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {interviews.map((session) => {
-                const isSelected = session.id === activeSessionId;
-                const stepCount = session.messages.reduce(
-                  (sum, m) => sum + (m.steps?.length || 0),
-                  0
-                );
-                return (
-                  <div
-                    key={session.id}
-                    className={`inline-flex items-center gap-1 rounded-lg border text-xs transition-colors ${
-                      isSelected
-                        ? "bg-[#A4DEC7] border-[#6EBCA0] text-[#0A2B21] font-semibold"
-                        : "bg-[#F5FBF8] border-[#BBDCD0] text-[#174838] hover:bg-[#DCEEE6]"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleSelectSavedSession(session)}
-                      className="px-3 py-1.5 text-left flex items-center gap-2"
-                    >
-                      <span className="max-w-[190px] truncate">
-                        {session.title}
-                      </span>
-                      <span className="text-[11px] opacity-75 tabular-nums whitespace-nowrap">
-                        {stepCount} {stepCount === 1 ? "krok" : stepCount >= 2 && stepCount <= 4 ? "kroky" : "kroků"}
-                        {session.updatedAt
-                          ? ` · ${formatShortDate(session.updatedAt)}`
-                          : ""}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onDeleteInterview(session.id);
-                        if (activeSessionId === session.id) {
-                          handleStartNewSession();
-                        }
-                      }}
-                      title="Smazat uložený rozhovor"
-                      aria-label={`Smazat rozhovor ${session.title}`}
-                      className="pr-2.5 pl-1 py-1.5 text-[#3D6B5B] hover:text-red-700 transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        <section
-          aria-labelledby="interview-setup-heading"
-          className="lg:col-span-5 bg-[#E7F4EE] border border-[#C7E2D6] rounded-xl p-6 sm:p-7 space-y-5"
+        <button
+          type="button"
+          onClick={handleStartNewSession}
+          className="w-full inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-xs font-semibold text-[#0A2B21] hover:bg-[#8ED3B8] transition-colors whitespace-nowrap"
         >
+          <MessageSquarePlus className="w-3.5 h-3.5" />
+          <span>+ Nový rozhovor</span>
+        </button>
+
+        {interviews.length === 0 ? (
+          <p className="text-xs text-[#3D6558] leading-relaxed py-2">
+            Zatím tu nemáte žádný rozhovor. Po odeslání první zprávy se tady
+            vytvoří jeho panýlek.
+          </p>
+        ) : (
+          <div className="space-y-2 max-h-[300px] lg:max-h-[520px] overflow-y-auto pr-0.5">
+            {interviews.map((session) => {
+              const isSelected = session.id === activeSessionId;
+              const stepCount = session.messages.reduce(
+                (sum, m) => sum + (m.steps?.length || 0),
+                0
+              );
+              return (
+                <div
+                  key={session.id}
+                  className={`flex items-start justify-between gap-1.5 rounded-lg border p-2.5 text-xs transition-colors ${
+                    isSelected
+                      ? "bg-[#A4DEC7] border-[#6EBCA0] text-[#0A2B21]"
+                      : "bg-[#F5FBF8] border-[#BBDCD0] text-[#174838] hover:bg-[#DCEEE6]"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleSelectSavedSession(session)}
+                    className="flex-1 min-w-0 text-left space-y-0.5"
+                  >
+                    <p
+                      className={`truncate ${
+                        isSelected ? "font-semibold" : "font-medium"
+                      }`}
+                    >
+                      {session.title}
+                    </p>
+                    <p className="text-[11px] opacity-75 tabular-nums">
+                      {stepCount}{" "}
+                      {stepCount === 1
+                        ? "krok"
+                        : stepCount >= 2 && stepCount <= 4
+                        ? "kroky"
+                        : "kroků"}
+                      {session.updatedAt
+                        ? ` · ${formatShortDate(session.updatedAt)}`
+                        : ""}
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeleteInterview(session.id);
+                      if (activeSessionId === session.id) {
+                        handleStartNewSession();
+                      }
+                    }}
+                    title="Smazat rozhovor"
+                    aria-label={`Smazat rozhovor ${session.title}`}
+                    className="p-1 rounded text-[#3D6B5B] hover:text-red-700 hover:bg-red-50/70 transition-colors shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="pt-2 border-t border-[#CBE3D8] flex flex-col gap-2">
+          {interviews.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                onClearAllInterviews();
+                handleStartNewSession();
+              }}
+              className="w-full inline-flex items-center justify-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-lg bg-[#DCEEE6] border border-[#BBDCD0] text-[11px] font-medium text-[#2A5849] hover:bg-red-50 hover:border-red-200 hover:text-red-700 transition-colors"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>Smazat všechny rozhovory</span>
+            </button>
+          )}
+
+          {!isSignedIn && (
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="w-full min-h-[32px] px-2.5 py-1 rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-[11px] font-semibold text-[#113D30] hover:bg-[#C3E4D6] transition-colors"
+            >
+              Přihlásit přes Google
+            </button>
+          )}
+        </div>
+      </aside>
+
+      <div className="flex-1 min-w-0 w-full space-y-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <section
+            aria-labelledby="interview-setup-heading"
+            className="lg:col-span-5 bg-[#E7F4EE] border border-[#C7E2D6] rounded-xl p-6 sm:p-7 space-y-5"
+          >
           <div>
             <h2
               id="interview-setup-heading"
@@ -1719,6 +1751,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
           </div>
         </section>
       )}
+      </div>
     </div>
   );
 };

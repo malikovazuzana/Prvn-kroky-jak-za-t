@@ -31,6 +31,7 @@ interface TaskStarterTabProps {
     completed: boolean;
   }) => Promise<string>;
   onDeleteStarterSession: (id: string) => void;
+  onClearAllStarterSessions: () => void;
   onAddTodo: (
     text: string,
     sourceTask?: string,
@@ -103,6 +104,7 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
   onClearPrefill,
   onSaveStarterSession,
   onDeleteStarterSession,
+  onClearAllStarterSessions,
   onAddTodo,
   onSaveNote,
   onGoToTodo,
@@ -133,6 +135,18 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
 
   const taskInputRef = useRef<HTMLTextAreaElement | null>(null);
   const hasUserInteractedRef = useRef(false);
+  const requestNonceRef = useRef(0);
+
+  function formatShortDate(ms: number): string {
+    try {
+      return new Intl.DateTimeFormat("cs-CZ", {
+        day: "numeric",
+        month: "numeric",
+      }).format(new Date(ms));
+    } catch {
+      return "";
+    }
+  }
 
   const loadStarterSession = (session: StarterSession) => {
     setActiveSessionId(session.id);
@@ -203,6 +217,7 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
       return;
     }
 
+    const currentNonce = ++requestNonceRef.current;
     const isFollowUp = Boolean(previousSteps && previousSteps.length > 0);
     setLoading(true);
     setError(null);
@@ -219,6 +234,8 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
         },
         "AI odpověď se nepodařilo načíst napoprvé. Zkuste prosím kliknout ještě jednou — Váš postup zůstává uložený."
       );
+
+      if (requestNonceRef.current !== currentNonce) return;
 
       const newSteps = Array.isArray(data.steps) ? data.steps : [];
       const typed: StepsResponse = {
@@ -267,17 +284,22 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
           targetDate,
           completed: false,
         }).then((savedId) => {
-          setActiveSessionId(savedId);
+          if (requestNonceRef.current === currentNonce) {
+            setActiveSessionId(savedId);
+          }
         });
       }
     } catch (err) {
+      if (requestNonceRef.current !== currentNonce) return;
       setError(
         err instanceof Error
           ? err.message
           : "Došlo k chybě při spojení se serverem."
       );
     } finally {
-      setLoading(false);
+      if (requestNonceRef.current === currentNonce) {
+        setLoading(false);
+      }
     }
   };
 
@@ -296,6 +318,8 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
 
   const handleContinueNextTask = () => {
     hasUserInteractedRef.current = true;
+    requestNonceRef.current += 1;
+    setLoading(false);
     setActiveSessionId(null);
     setTask("");
     setResult(null);
@@ -345,106 +369,126 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
   const stepStartOffset = priorSteps.length;
 
   return (
-    <div className="space-y-6">
-      {(starterSessions.length > 0 || !isSignedIn) && (
-        <section
-          aria-label="Rozpracované úkoly přes více dní"
-          className="bg-[#E7F4EE] border border-[#C7E2D6] rounded-xl px-5 py-4 space-y-3"
+    <div className="flex flex-col lg:flex-row gap-6 items-start">
+      <aside
+        aria-label="Panýlek rozpracovaných úkolů"
+        className="w-full lg:w-64 xl:w-72 shrink-0 bg-[#E7F4EE] border border-[#C7E2D6] rounded-xl p-4 space-y-3.5 lg:sticky lg:top-6"
+      >
+        <div>
+          <h2 className="text-xs font-semibold uppercase tracking-wide text-[#0E2B22]">
+            Úkoly ({starterSessions.length})
+          </h2>
+          <p className="text-[11px] text-[#355A4E] mt-0.5">
+            {isSignedIn
+              ? "Uloženo k Vašemu účtu"
+              : "Uloženo jen v prohlížeči"}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleContinueNextTask}
+          className="w-full inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-xs font-semibold text-[#0A2B21] hover:bg-[#8ED3B8] transition-colors whitespace-nowrap"
         >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-0.5">
-              <p className="text-xs font-semibold text-[#0E2B22]">
-                {starterSessions.length > 0
-                  ? `Rozpracované úkoly (${starterSessions.length})`
-                  : "Postupné dokončování úkolů přes více dní"}
-              </p>
-              <p className="text-[11px] text-[#355A4E]">
-                {isSignedIn
-                  ? "Všechny vygenerované kroky se automaticky ukládají k účtu — kdykoli můžete navázat dalším kolem."
-                  : "Postup se ukládá v prohlížeči. Přihlaste se přes Google, pokud chcete pokračovat i další dny z jiného zařízení."}
-              </p>
-            </div>
+          <Plus className="w-3.5 h-3.5" />
+          <span>+ Nový úkol</span>
+        </button>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {!isSignedIn && (
-                <button
-                  type="button"
-                  onClick={onOpenAuth}
-                  className="min-h-[34px] px-3 py-1 rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-xs font-semibold text-[#113D30] hover:bg-[#C3E4D6] transition-colors whitespace-nowrap"
+        {starterSessions.length === 0 ? (
+          <p className="text-xs text-[#3D6558] leading-relaxed py-2">
+            Zatím tu nemáte žádný rozpracovaný úkol. Po vygenerování kroků se
+            tady zobrazí jeho panýlek.
+          </p>
+        ) : (
+          <div className="space-y-2 max-h-[300px] lg:max-h-[520px] overflow-y-auto pr-0.5">
+            {starterSessions.map((session) => {
+              const isSelected = session.id === activeSessionId;
+              return (
+                <div
+                  key={session.id}
+                  className={`flex items-start justify-between gap-1.5 rounded-lg border p-2.5 text-xs transition-colors ${
+                    isSelected
+                      ? "bg-[#A4DEC7] border-[#6EBCA0] text-[#0A2B21]"
+                      : "bg-[#F5FBF8] border-[#BBDCD0] text-[#174838] hover:bg-[#DCEEE6]"
+                  }`}
                 >
-                  Přihlásit přes Google
-                </button>
-              )}
-
-              {(result || activeSessionId !== null) && (
-                <button
-                  type="button"
-                  onClick={handleContinueNextTask}
-                  disabled={loading}
-                  className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-xs font-semibold text-[#0A2B21] hover:bg-[#8ED3B8] transition-colors whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>+ Nový úkol</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {starterSessions.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {starterSessions.map((session) => {
-                const isSelected = session.id === activeSessionId;
-                return (
-                  <div
-                    key={session.id}
-                    className={`inline-flex items-center gap-1 rounded-lg border text-xs transition-colors ${
-                      isSelected
-                        ? "bg-[#A4DEC7] border-[#6EBCA0] text-[#0A2B21] font-semibold"
-                        : "bg-[#F5FBF8] border-[#BBDCD0] text-[#174838] hover:bg-[#DCEEE6]"
-                    }`}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      hasUserInteractedRef.current = true;
+                      requestNonceRef.current += 1;
+                      setLoading(false);
+                      loadStarterSession(session);
+                    }}
+                    className="flex-1 min-w-0 text-left space-y-0.5"
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        hasUserInteractedRef.current = true;
-                        loadStarterSession(session);
-                      }}
-                      className="px-3 py-1.5 text-left flex items-center gap-2"
+                    <p
+                      className={`truncate ${
+                        isSelected ? "font-semibold" : "font-medium"
+                      }`}
                     >
-                      <span className="max-w-[200px] truncate">
-                        {session.task}
-                      </span>
-                      <span className="text-[11px] opacity-75 tabular-nums whitespace-nowrap">
-                        {session.steps.length} kroků
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onDeleteStarterSession(session.id);
-                        if (activeSessionId === session.id) {
-                          handleContinueNextTask();
-                        }
-                      }}
-                      title="Smazat rozpracovaný úkol"
-                      aria-label={`Smazat úkol ${session.task}`}
-                      className="pr-2.5 pl-1 py-1.5 text-[#3D6B5B] hover:text-red-700 transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
+                      {session.task}
+                    </p>
+                    <p className="text-[11px] opacity-75 tabular-nums">
+                      {session.steps.length} kroků
+                      {session.updatedAt
+                        ? ` · ${formatShortDate(session.updatedAt)}`
+                        : ""}
+                    </p>
+                  </button>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeleteStarterSession(session.id);
+                      if (activeSessionId === session.id) {
+                        handleContinueNextTask();
+                      }
+                    }}
+                    title="Smazat rozpracovaný úkol"
+                    aria-label={`Smazat úkol ${session.task}`}
+                    className="p-1 rounded text-[#3D6B5B] hover:text-red-700 hover:bg-red-50/70 transition-colors shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="pt-2 border-t border-[#CBE3D8] flex flex-col gap-2">
+          {starterSessions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                onClearAllStarterSessions();
+                handleContinueNextTask();
+              }}
+              className="w-full inline-flex items-center justify-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-lg bg-[#DCEEE6] border border-[#BBDCD0] text-[11px] font-medium text-[#2A5849] hover:bg-red-50 hover:border-red-200 hover:text-red-700 transition-colors"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>Smazat všechny úkoly</span>
+            </button>
+          )}
+
+          {!isSignedIn && (
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="w-full min-h-[32px] px-2.5 py-1 rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-[11px] font-semibold text-[#113D30] hover:bg-[#C3E4D6] transition-colors"
+            >
+              Přihlásit přes Google
+            </button>
+          )}
+        </div>
+      </aside>
+
+      <div className="flex-1 min-w-0 w-full grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <section
           aria-labelledby="starter-form-heading"
-        className="lg:col-span-6 bg-[#E7F4EE] border border-[#C7E2D6] rounded-xl p-6 sm:p-8"
-      >
+          className="lg:col-span-6 bg-[#E7F4EE] border border-[#C7E2D6] rounded-xl p-6 sm:p-7"
+        >
         <div className="mb-6">
           <h2
             id="starter-form-heading"

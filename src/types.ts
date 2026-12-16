@@ -144,6 +144,18 @@ export interface StarterSession {
   updatedAt: number;
 }
 
+export interface DayCheckSession {
+  id: string;
+  title: string;
+  tasksText: string;
+  capacity: string;
+  result: DayCheckResponse;
+  userVerdict?: string | null;
+  itemChoices?: Record<string, "today" | "later">;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export function getTodayDateString(): string {
   const now = new Date();
   const year = now.getFullYear();
