@@ -363,7 +363,8 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     nextSummary: InterviewSummary | null,
     completed: boolean,
     explicitSessionId?: string | null,
-    expectedSessionNonce?: number
+    expectedSessionNonce?: number,
+    explicitTargetDate?: string
   ) => {
     const title = deriveSessionTitle(structureText, nextMessages);
     const savedId = await onSaveInterview({
@@ -372,7 +373,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
       taskStructure: structureText,
       messages: nextMessages,
       completed,
-      targetDate,
+      targetDate: explicitTargetDate ?? targetDate,
       ...(nextSummary ? { summary: nextSummary } : {}),
     });
     if (
@@ -1616,9 +1617,21 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
                 <input
                   type="date"
                   value={targetDate}
-                  onChange={(e) =>
-                    setTargetDate(e.target.value || getTodayDateString())
-                  }
+                  onChange={(e) => {
+                    const nextDate = e.target.value || getTodayDateString();
+                    setTargetDate(nextDate);
+                    if (activeSessionId && (messages.length > 0 || taskStructure.trim())) {
+                      void persistInterviewSession(
+                        taskStructure.trim(),
+                        messages,
+                        summary,
+                        Boolean(summary && messages.length > 0 && interviews.find((s) => s.id === activeSessionId)?.completed),
+                        activeSessionId,
+                        sessionIdRef.current,
+                        nextDate
+                      );
+                    }
+                  }}
                   className="min-h-[36px] rounded-lg border border-[#B2D7C8] bg-[#F5FBF8] px-2.5 py-1 text-xs text-[#0E2B22] focus:border-[#62B596] focus:outline-none"
                 />
               </label>

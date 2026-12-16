@@ -157,7 +157,11 @@ export const SavedNotesTab: React.FC<SavedNotesTabProps> = ({
                     {note.kind === "steps" && (
                       <button
                         type="button"
-                        onClick={() => onContinueWithTask(note.title)}
+                        onClick={() =>
+                          onContinueWithTask(
+                            note.title.replace(/\s*\(část \d+\)$/, "")
+                          )
+                        }
                         className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#D5ECE2] border border-[#B2D7C8] text-[#123B2E] text-xs font-medium hover:bg-[#C3E4D6] transition-colors whitespace-nowrap"
                       >
                         Navázat dalšími kroky

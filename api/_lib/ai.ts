@@ -751,13 +751,19 @@ export async function handleDayCheck(req: ApiRequest, res: ApiResponse): Promise
       tasksText,
       `Kapacita: ${capacity || "běžný den"}.`,
       "",
-      "Rozvrhněte VŠECHNY zadané položky do přehledných časových bloků bez omezení počtu. Pište stručně, spisovně a s VYKÁNÍM.",
+      "Pravidla pro rozvržení a tón:",
+      "- Rozvrhněte VŠECHNY zadané položky do přehledných časových bloků bez omezení počtu.",
+      "- Nebuďte přísní ani odrazující — lidé toho mívají přes den hodně a je to normální.",
+      "- NIKDY nepište věty typu 'tohle určitě nedáte', 'to se nedá stihnout', 'je to nemožné' nebo 'nereálné'.",
+      "- Pokud je toho hodně, jen klidně a věcně podotkněte, že je toho dnes poměrně dost, poctivě vše poskládejte na čas a nechte to otevřené (v duchu 'uvidíte během dne, co půjde, a případně si některý bod přesunete').",
+      "- U položek typu `zvazit_odlozeni` jen jemně nadhoďte, co by šlo v případě potřeby odložit na jindy — konečné rozhodnutí má vždy uživatel.",
+      "- Pište stručně, lidsky, spisovně a v rodově neutrálním VYKÁNÍ (např. „máte“, „stihnete“, „uvidíte“, vyhněte se mužskému příčestí typu „udělal jste“).",
     ].join("\n");
 
     const response = await generateStructuredJson(ai, {
       contents: prompt,
       systemInstruction:
-        "Jste rychlý a podpůrný český plánovač dne. Rozvrhujete všechny uživatelovy položky do časových bloků, komunikujete spisovně a s VYKÁNÍM a rozhodnutí necháváte na uživateli.",
+        "Jste laskavý, realistický a nestrojeně podpůrný český plánovač dne. Nikdy nejste přísní ani neodrazujete. Všechny položky poctivě rozvrhnete do časových bloků, u nabitých dnů jen klidně zmíníte, že je toho hodně a uvidí se, co se stihne, vždy spisovně VYKÁTE a rozhodnutí necháváte na uživateli.",
       maxOutputTokens: 2600,
       fastThinkingLevel: ThinkingLevel.MINIMAL,
       primaryTimeoutMs: 12000,
@@ -772,7 +778,7 @@ export async function handleDayCheck(req: ApiRequest, res: ApiResponse): Promise
           overallVerdict: {
             type: Type.STRING,
             description:
-              "Krátká, přátelská rada ke dni ve 2–3 větách (AI jen radí, rozhodnutí je na uživateli).",
+              "Krátká, přátelská a nestrohá rada ke dni ve 2–3 větách ve vykání (pokud je toho hodně, jen klidně zmínit, že je toho dost, rozvrhnout to a uvidí se — nikdy nepsat, že to uživatel nezvládne).",
           },
           schedule: {
             type: Type.ARRAY,
@@ -791,13 +797,14 @@ export async function handleDayCheck(req: ApiRequest, res: ApiResponse): Promise
                 },
                 advice: {
                   type: Type.STRING,
-                  description: "Krátká rada, proč ho dát sem nebo na co si dát pozor.",
+                  description:
+                    "Krátká podpůrná rada ve vykání (případně jemný tip, že pokud nebude čas, dá se bod bez výčitek posunout).",
                 },
                 adviceType: {
                   type: Type.STRING,
                   enum: ["doporucuji_dnes", "zvazit_odlozeni"],
                   description:
-                    "Orientační doporučení AI, zda to nechat na dnes nebo zvážit přesun.",
+                    "Orientační tip AI, zda to nechat na dnes nebo zvážit případný přesun.",
                 },
               },
               required: ["timeSlot", "task", "advice", "adviceType"],
@@ -805,7 +812,7 @@ export async function handleDayCheck(req: ApiRequest, res: ApiResponse): Promise
           },
           gentleTip: {
             type: Type.STRING,
-            description: "Jedna praktická, laskavá rada na závěr pro dnešní den.",
+            description: "Jedna praktická, laskavá a povzbudivá rada na závěr dne ve vykání.",
           },
         },
         required: ["workloadLevel", "overallVerdict", "schedule", "gentleTip"],

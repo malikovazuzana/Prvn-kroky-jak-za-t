@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle,
   ArrowRight,
   CalendarClock,
   Check,
@@ -126,11 +125,11 @@ function getWorkloadDisplay(level: WorkloadLevel): {
       };
     case "pretizeny":
       return {
-        label: "Orientační odhad AI: Na jeden den dost nabité (zkuste zvážit rezervy)",
-        textColor: "text-red-900",
-        bgColor: "bg-red-50",
-        borderColor: "border-red-200",
-        Icon: AlertTriangle,
+        label: "Orientační odhad AI: Je toho dnes dost — rozvrhli jsme to a uvidíte, co se stihne",
+        textColor: "text-amber-900",
+        bgColor: "bg-amber-50",
+        borderColor: "border-amber-200",
+        Icon: CalendarClock,
       };
   }
 }

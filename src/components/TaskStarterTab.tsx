@@ -96,6 +96,15 @@ function formatCustomDuration(hhmm: string): string {
   return parts.join(" ");
 }
 
+function parseDurationToHHMM(label: string): string {
+  const hoursMatch = /(\d+)\s*hodin/i.exec(label);
+  const minsMatch = /(\d+)\s*min/i.exec(label);
+  const hours = hoursMatch ? Math.min(23, Number(hoursMatch[1])) : 0;
+  const mins = minsMatch ? Math.min(59, Number(minsMatch[1])) : 0;
+  if (hours === 0 && mins === 0) return "00:30";
+  return `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}`;
+}
+
 export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
   todos,
   starterSessions,
@@ -154,7 +163,37 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
     setLastTaskLabel(session.task);
     setLastTimeLabel(session.availableTime);
     setLastEnergyLabel(session.energy);
+
+    const matchedTime = TIME_OPTIONS.find((opt) => opt === session.availableTime);
+    if (matchedTime) {
+      setIsCustomTime(false);
+      setAvailableTime(matchedTime);
+    } else if (session.availableTime?.trim()) {
+      setIsCustomTime(true);
+      setCustomTime(parseDurationToHHMM(session.availableTime));
+    } else {
+      setIsCustomTime(false);
+      setAvailableTime("20 min");
+    }
+
     setEnergy(session.energy);
+
+    const matchedObstacle = OBSTACLE_OPTIONS.find(
+      (opt) => opt === session.obstacle
+    );
+    if (matchedObstacle) {
+      setIsCustomObstacle(false);
+      setSelectedObstacle(matchedObstacle);
+      setCustomObstacle("");
+    } else if (session.obstacle?.trim()) {
+      setIsCustomObstacle(true);
+      setCustomObstacle(session.obstacle);
+    } else {
+      setIsCustomObstacle(false);
+      setSelectedObstacle(OBSTACLE_OPTIONS[0]);
+      setCustomObstacle("");
+    }
+
     setStepHistory(session.steps);
     setStepRound(Math.max(1, session.round || 1));
     setTargetDate(session.targetDate || getTodayDateString());
@@ -764,9 +803,24 @@ export const TaskStarterTab: React.FC<TaskStarterTabProps> = ({
                 <input
                   type="date"
                   value={targetDate}
-                  onChange={(e) =>
-                    setTargetDate(e.target.value || getTodayDateString())
-                  }
+                  onChange={(e) => {
+                    const nextDate = e.target.value || getTodayDateString();
+                    setTargetDate(nextDate);
+                    if (activeSessionId && result && stepHistory.length > 0) {
+                      void onSaveStarterSession({
+                        id: activeSessionId,
+                        task: lastTaskLabel || task.trim(),
+                        availableTime: lastTimeLabel || effectiveTime,
+                        energy,
+                        obstacle: effectiveObstacle,
+                        encouragement: result.encouragement,
+                        steps: stepHistory,
+                        round: stepRound,
+                        targetDate: nextDate,
+                        completed: false,
+                      });
+                    }
+                  }}
                   className="min-h-[36px] rounded-lg border border-[#B2D7C8] bg-[#F5FBF8] px-2.5 py-1 text-xs text-[#0E2B22] focus:border-[#62B596] focus:outline-none"
                 />
               </label>
