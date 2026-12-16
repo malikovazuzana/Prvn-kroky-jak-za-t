@@ -842,7 +842,6 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
     summary.focusNow.length > 0 &&
     summary.focusNow.every((s) => isStepInTodo(s.title));
 
-  const userTurns = messages.filter((m) => m.role === "user").length;
   const totalDeliveredSteps = messages.reduce(
     (sum, m) => sum + (m.steps?.length || 0),
     0
@@ -1212,7 +1211,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
               </p>
             </div>
 
-            {interviewStarted && (userTurns >= 1 || totalDeliveredSteps > 0) && (
+            {interviewStarted && totalDeliveredSteps > 0 && (
               <button
                 type="button"
                 onClick={handleRequestSummaryNow}
@@ -1528,18 +1527,17 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
               </form>
 
               <div className="flex flex-wrap items-center gap-2.5">
-                {interviewStarted &&
-                  (userTurns > 0 || taskStructure.trim().length > 0) && (
-                    <button
-                      type="button"
-                      onClick={handleQuickNextSteps}
-                      disabled={loadingAI || transcribingTarget !== null}
-                      className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-xs font-semibold text-[#0A2B21] hover:bg-[#8ED3B8] disabled:opacity-55 transition-colors whitespace-nowrap"
-                    >
-                      <span>Hotovo — další 3 mini-kroky</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                {interviewStarted && totalDeliveredSteps > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleQuickNextSteps}
+                    disabled={loadingAI || transcribingTarget !== null}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-[#A4DEC7] border border-[#72C0A2] text-xs font-semibold text-[#0A2B21] hover:bg-[#8ED3B8] disabled:opacity-55 transition-colors whitespace-nowrap"
+                  >
+                    <span>Hotovo — další 3 mini-kroky</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
 
                 <button
                   type="button"

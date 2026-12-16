@@ -1054,7 +1054,35 @@ export async function handleInterview(
     const userTurnsCount = allMessages.filter((m) => m.role === "user").length;
     const hasStructure = taskStructure.length > 0;
     const hasTaskContext = hasStructure || userTurnsCount > 0;
+    const alreadyHasDeliveredSteps = allDeliveredSteps.length > 0;
+    const needsTaskCheck =
+      !forceSummary && hasTaskContext && !alreadyHasDeliveredSteps;
     const includeSummary = forceSummary || hasTaskContext;
+
+    const stripDiacritics = (value: string): string =>
+      value
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .trim();
+
+    const isPureGreetingOrHelpAsk = (value: string): boolean => {
+      const normalized = stripDiacritics(value).replace(/\s+/g, " ");
+      if (!normalized) return true;
+      return /^(ahoj+|cau+|nazdar|zdar|dobry den|dobre rano|dobry vecer|dobry podvecer|zdravim|halo|hej+|prosim|mam ukol|potrebuji pomoc|potrebuju pomoc|potrebuji poradit|potrebuju poradit)([\s,!?.]*(jak se mas|jak je|muzes mi pomoct|muzete mi pomoct|pomuzes mi|pomuzete mi|poradis mi|poradite mi|mam dotaz|chci zacit|potrebuji pomoc|potrebuju pomoc)?(\s*(prosim|moc))?(\s*(s|se)?\s*(ukolem|tim|necim|jednim ukolem))?[\s,!?.]*)*$/.test(
+        normalized
+      );
+    };
+
+    const userTextCombined = [
+      taskStructure,
+      ...allMessages.filter((m) => m.role === "user").map((m) => m.text),
+    ]
+      .filter((s) => s.trim().length > 0)
+      .join(" ");
+
+    const deterministicNoTask =
+      needsTaskCheck && isPureGreetingOrHelpAsk(userTextCombined);
 
     const ai = getGeminiClient();
 
@@ -1084,7 +1112,15 @@ export async function handleInterview(
         "Uživatel ukončil rozhovor. `readyForSummary`=true, `reply`=1-2 věty ve vykání, `steps`=[], vyplňte `unclearOrHardest`, `ignoreFirst15Min` (2-3 položky) a `focusNow` (3 kroky plánu).";
     } else if (!hasTaskContext) {
       stageInstruction =
-        "Zdvořile pozdravte ve vykání (1 věta) a zeptejte se na úkol. `readyForSummary`=false, `steps`=[].";
+        "Zdvořile pozdravte ve vykání (1 věta) a zeptejte se na konkrétní úkol. `readyForSummary`=false, `steps`=[].";
+    } else if (needsTaskCheck) {
+      stageInstruction = [
+        "- NEJPRVE určete `hasConcreteTask` (true/false):",
+        "  • `hasConcreteTask` = false, pokud uživatel zatím jen pozdravil nebo obecně požádal o pomoc BEZ uvedení konkrétního úkolu či činnosti (např. 'Ahoj', 'Ahoj, pomůžeš mi s úkolem?', 'Potřebuji poradit', 'Mám úkol').",
+        "  • `hasConcreteTask` = true, jakmile je v zadání nebo zprávě zmíněn alespoň trochu konkrétní úkol nebo téma (např. 'seminární práce', 'úklid pokoje', 'napsat e-mail', 'prezentace', 'učení na zkoušku').",
+        "- POKUD je `hasConcreteTask` = false: v `steps` vraťte PRÁZDNÉ pole `[]`! V `reply` mile a zdvořile ve vykání odpovězte, že rádi pomůžete, a poproste, aby Vám uživatel napsal nebo řekl, o jaký konkrétní úkol jde, abyste věděli, na co navázat.",
+        "- POKUD je `hasConcreteTask` = true: NIKDY rozhovor neukončujte (`readyForSummary`=false) a nepoužívejte fráze 'pojďme si rozvrhnout'. V `steps` vraťte PŘESNĚ 3 konkrétní mini-kroky rovnou k úkolu, v `reply` napište max 2 zdvořilé věty ve vykání a vyplňte `unclearOrHardest` (1 věta) + `ignoreFirst15Min` (2-3 věci, čemu se teď vyhnout).",
+      ].join("\n");
     } else {
       stageInstruction = [
         "- NIKDY rozhovor sami neukončujte (`readyForSummary`=false) a NIKDY nepoužívejte fráze 'pojďme si rozvrhnout'.",
@@ -1107,6 +1143,15 @@ export async function handleInterview(
     const responseSchema = {
       type: Type.OBJECT,
       properties: {
+        ...(needsTaskCheck
+          ? {
+              hasConcreteTask: {
+                type: Type.BOOLEAN,
+                description:
+                  "true pouze pokud už uživatel uvedl konkrétní úkol nebo činnost; false pokud jen pozdravil nebo obecně požádal o pomoc bez zadání úkolu.",
+              },
+            }
+          : {}),
         reply: {
           type: Type.STRING,
           description: "Max 2 stručné věty ve spisovném vykání.",
@@ -1119,6 +1164,8 @@ export async function handleInterview(
           type: Type.ARRAY,
           description: forceSummary
             ? "Prázdné []."
+            : needsTaskCheck
+            ? "Prázdné [] pokud hasConcreteTask=false; přesně 3 konkrétní mini-kroky pokud hasConcreteTask=true."
             : hasTaskContext
             ? "Přesně 3 konkrétní navazující mini-kroky."
             : "Prázdné [].",
@@ -1173,6 +1220,8 @@ export async function handleInterview(
               "ignoreFirst15Min",
               "focusNow",
             ]
+          : needsTaskCheck
+          ? ["hasConcreteTask", "reply", "readyForSummary", "steps"]
           : [
               "reply",
               "readyForSummary",
@@ -1187,13 +1236,14 @@ export async function handleInterview(
       const response = await generateStructuredJson(ai, {
         contents: extraHint ? `${prompt}\n\n${extraHint}` : prompt,
         systemInstruction:
-          "Jste rychlý, zdvořilý český průvodce. Vždy VYKÁTE. Bez meta-frází rovnou dáváte 3 konkrétní mini-kroky a stručně doplníte nejtěžší bod + čemu se vyhnout.",
+          "Jste rychlý, zdvořilý český průvodce. Vždy VYKÁTE. Pokud uživatel ještě neuvedl žádný konkrétní úkol (jen pozdravil nebo požádal o pomoc), NEVYMÝŠLEJTE kroky a mile požádejte o upřesnění úkolu. Jakmile úkol znáte, bez meta-frází rovnou dáte 3 konkrétní mini-kroky + nejtěžší bod + čemu se vyhnout.",
         maxOutputTokens: forceSummary ? 1000 : 850,
         fastThinkingLevel: ThinkingLevel.MINIMAL,
         responseSchema,
       });
 
       return safeParseJson<{
+        hasConcreteTask?: boolean;
         reply?: string;
         readyForSummary?: boolean;
         steps?: Array<{
@@ -1239,16 +1289,35 @@ export async function handleInterview(
         : [];
 
     let parsed = await runInterviewTurn();
-    let normalizedSteps = forceSummary ? [] : normalizeSteps(parsed.steps);
+    const awaitingConcreteTask =
+      !forceSummary &&
+      hasTaskContext &&
+      !alreadyHasDeliveredSteps &&
+      (deterministicNoTask || parsed.hasConcreteTask === false);
 
-    if (hasTaskContext && !forceSummary && normalizedSteps.length === 0) {
+    let normalizedSteps =
+      forceSummary || awaitingConcreteTask ? [] : normalizeSteps(parsed.steps);
+
+    if (
+      hasTaskContext &&
+      !forceSummary &&
+      !awaitingConcreteTask &&
+      normalizedSteps.length === 0
+    ) {
       parsed = await runInterviewTurn(
-        "POZOR: Vraťte v poli `steps` VŽDY 3 konkrétní mini-kroky k tomuto úkolu."
+        "POZOR: Úkol je již zadaný — vraťte `hasConcreteTask`=true a v poli `steps` VŽDY 3 konkrétní mini-kroky k tomuto úkolu."
       );
-      normalizedSteps = normalizeSteps(parsed.steps);
+      if (parsed.hasConcreteTask !== false || alreadyHasDeliveredSteps) {
+        normalizedSteps = normalizeSteps(parsed.steps);
+      }
     }
 
-    if (hasTaskContext && !forceSummary && normalizedSteps.length > 0) {
+    if (
+      hasTaskContext &&
+      !forceSummary &&
+      !awaitingConcreteTask &&
+      normalizedSteps.length > 0
+    ) {
       while (normalizedSteps.length < 3) {
         const idx = normalizedSteps.length + 1;
         normalizedSteps.push({
@@ -1261,13 +1330,15 @@ export async function handleInterview(
     }
 
     const ready = forceSummary;
-    const reply =
-      (typeof parsed.reply === "string" && parsed.reply.trim()) ||
-      (ready
-        ? "Děkuji za spolupráci, zde je souhrn toho nejdůležitějšího."
-        : hasTaskContext
-        ? "Připravil jsem pro Vás další konkrétní mini-kroky rovnou k provedení níže. Jakým bodem teď začnete?"
-        : "Dobrý den, napište mi prosím nebo řekněte, na jakém úkolu pracujete, a rovnou Vám dám první 3 konkrétní mini-kroky.");
+    const reply = awaitingConcreteTask
+      ? (typeof parsed.reply === "string" && parsed.reply.trim()) ||
+        "Ano, určitě Vám rád pomohu! Napište mi prosím nebo řekněte, o jaký konkrétní úkol jde, abych věděl, na co navázat."
+      : (typeof parsed.reply === "string" && parsed.reply.trim()) ||
+        (ready
+          ? "Děkuji za spolupráci, zde je souhrn toho nejdůležitějšího."
+          : hasTaskContext
+          ? "Připravil jsem pro Vás další konkrétní mini-kroky rovnou k provedení níže. Jakým bodem teď začnete?"
+          : "Dobrý den, napište mi prosím nebo řekněte, na jakém úkolu pracujete, a rovnou Vám dám první 3 konkrétní mini-kroky.");
 
     const rawFocusNow = normalizeSteps(parsed.focusNow);
     const rawIgnore = Array.isArray(parsed.ignoreFirst15Min)
@@ -1279,25 +1350,26 @@ export async function handleInterview(
           .map((item) => item.trim())
       : [];
 
-    const normalizedSummary = includeSummary
-      ? {
-          unclearOrHardest:
-            (typeof parsed.unclearOrHardest === "string" &&
-              parsed.unclearOrHardest.trim()) ||
-            "Překonat počáteční zahlcení a držet se jen jednoho konkrétního malého úseku bez tlaku na dokonalost.",
-          ignoreFirst15Min:
-            rawIgnore.length > 0
-              ? rawIgnore
-              : [
-                  "Finální vzhled, formátování a dokonalé formulace",
-                  "Řešení celého úkolu najednou místo jednoho dílčího kroku",
-                ],
-          focusNow:
-            forceSummary && rawFocusNow.length > 0
-              ? rawFocusNow
-              : normalizedSteps.slice(0, 3),
-        }
-      : undefined;
+    const normalizedSummary =
+      includeSummary && !awaitingConcreteTask
+        ? {
+            unclearOrHardest:
+              (typeof parsed.unclearOrHardest === "string" &&
+                parsed.unclearOrHardest.trim()) ||
+              "Překonat počáteční zahlcení a držet se jen jednoho konkrétního malého úseku bez tlaku na dokonalost.",
+            ignoreFirst15Min:
+              rawIgnore.length > 0
+                ? rawIgnore
+                : [
+                    "Finální vzhled, formátování a dokonalé formulace",
+                    "Řešení celého úkolu najednou místo jednoho dílčího kroku",
+                  ],
+            focusNow:
+              forceSummary && rawFocusNow.length > 0
+                ? rawFocusNow
+                : normalizedSteps.slice(0, 3),
+          }
+        : undefined;
 
     sendJson(res, 200, {
       reply,
