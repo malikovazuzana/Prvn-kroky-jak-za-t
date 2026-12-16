@@ -316,7 +316,7 @@ export const DayCheckTab: React.FC<DayCheckTabProps> = ({
       setResult(typed);
 
       const savedItems: SavedResourceItem[] = (typed.schedule || [])
-        .slice(0, 15)
+        .slice(0, 200)
         .map((s) => ({
           title: `${s.timeSlot}: ${s.task}`,
           detail: s.advice,

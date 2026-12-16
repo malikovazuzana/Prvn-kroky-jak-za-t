@@ -13,7 +13,7 @@ export async function postApiJson<T>(
       typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer =
       controller && typeof setTimeout !== "undefined"
-        ? setTimeout(() => controller.abort(), 55000)
+        ? setTimeout(() => controller.abort(), 24000)
         : undefined;
     try {
       return await fetch(targetUrl, {
@@ -33,7 +33,7 @@ export async function postApiJson<T>(
     }
   };
 
-  const retryDelays = [250, 500, 800, 1200, 1600, 2000, 2500, 3000, 3500, 4000];
+  const retryDelays = [150, 350, 700, 1200, 1800];
   let response: Response | null = null;
   let lastNetworkError: unknown = null;
 

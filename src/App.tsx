@@ -99,7 +99,7 @@ function sanitizeEnergyLevel(value?: string): EnergyLevel {
 function sanitizeInterviewMessages(raw: unknown): InterviewMessage[] {
   if (!Array.isArray(raw)) return [];
   return raw
-    .slice(-500)
+    .slice(-2000)
     .filter(
       (m): m is Record<string, unknown> =>
         typeof m === "object" &&
@@ -189,7 +189,7 @@ function sanitizeInterviewSummary(raw: unknown): InterviewSummary | undefined {
 function sanitizeMicroSteps(raw: unknown): MicroStep[] {
   if (!Array.isArray(raw)) return [];
   return raw
-    .slice(-500)
+    .slice(-2000)
     .filter(
       (s): s is Record<string, unknown> =>
         typeof s === "object" &&
@@ -216,7 +216,7 @@ function sanitizeWorkloadLevel(value: unknown): WorkloadLevel {
 function sanitizeDaySchedule(raw: unknown): DayScheduleItem[] {
   if (!Array.isArray(raw)) return [];
   return raw
-    .slice(0, 40)
+    .slice(0, 200)
     .filter(
       (s): s is Record<string, unknown> =>
         typeof s === "object" &&
@@ -262,7 +262,7 @@ function sanitizeItemChoices(
   const result: Record<string, "today" | "later"> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(
     0,
-    40
+    200
   )) {
     if (v === "today" || v === "later") {
       result[String(k).slice(0, 12)] = v;
@@ -340,7 +340,7 @@ function loadLocalInterviews(): InterviewSession[] {
         title: String(item.title).trim().slice(0, 200) || "Rozhovor",
         taskStructure:
           typeof item.taskStructure === "string"
-            ? item.taskStructure.slice(0, 4000)
+            ? item.taskStructure.slice(0, 15000)
             : "",
         messages: sanitizeInterviewMessages(item.messages),
         completed: Boolean(item.completed),
@@ -431,7 +431,7 @@ function loadLocalDayChecks(): DayCheckSession[] {
             typeof item.title === "string" && item.title.trim()
               ? item.title.trim().slice(0, 200)
               : "Denní plán",
-          tasksText: String(item.tasksText).slice(0, 4000),
+          tasksText: String(item.tasksText).slice(0, 15000),
           capacity:
             typeof item.capacity === "string" && item.capacity.trim()
               ? item.capacity.trim().slice(0, 120)
@@ -538,9 +538,22 @@ export default function App() {
         uid,
         signedUser.displayName || signedUser.email?.split("@")[0] || "Uživatel"
       );
-      const batch = writeBatch(db);
+      let batch = writeBatch(db);
+      let opCount = 0;
+      const queueSet = async (
+        ref: ReturnType<typeof doc>,
+        data: Record<string, unknown>
+      ) => {
+        batch.set(ref, data);
+        opCount += 1;
+        if (opCount >= 400) {
+          await batch.commit();
+          batch = writeBatch(db);
+          opCount = 0;
+        }
+      };
 
-      for (const item of guestTodos.slice(0, 30)) {
+      for (const item of guestTodos) {
         const cleanText = item.text.trim().slice(0, 500);
         if (!cleanText) continue;
         const safeId =
@@ -563,16 +576,16 @@ export default function App() {
         if (item.meta?.trim()) {
           payload.meta = item.meta.trim().slice(0, 100);
         }
-        batch.set(ref, payload);
+        await queueSet(ref, payload);
       }
 
-      for (const note of guestNotes.slice(0, 15)) {
+      for (const note of guestNotes) {
         const safeId =
           note.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100) ||
           makeDocId("note");
         const ref = doc(db, "users", uid, "notes", safeId);
         const safeItems = note.items
-          .slice(0, 15)
+          .slice(0, 200)
           .map((i) => ({
             title: String(i.title || "").trim().slice(0, 300),
             detail: String(i.detail || "").trim().slice(0, 600),
@@ -580,7 +593,7 @@ export default function App() {
           }))
           .filter((i) => i.title.length > 0 || i.detail.length > 0);
         if (safeItems.length === 0) continue;
-        batch.set(ref, {
+        await queueSet(ref, {
           ownerId: uid,
           kind: note.kind === "day-check" ? "day-check" : "steps",
           title: (note.title.trim() || "Podklad").slice(0, 200),
@@ -592,7 +605,7 @@ export default function App() {
         });
       }
 
-      for (const iv of guestInterviews.slice(0, 10)) {
+      for (const iv of guestInterviews) {
         const safeId =
           iv.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100) ||
           makeDocId("iv");
@@ -601,7 +614,7 @@ export default function App() {
         const payload: Record<string, unknown> = {
           ownerId: uid,
           title: (iv.title.trim() || "Rozhovor").slice(0, 200),
-          taskStructure: (iv.taskStructure || "").slice(0, 4000),
+          taskStructure: (iv.taskStructure || "").slice(0, 15000),
           messages: safeMessages,
           completed: Boolean(iv.completed),
           targetDate: sanitizeDateStr(iv.targetDate),
@@ -612,17 +625,17 @@ export default function App() {
         if (safeSummary) {
           payload.summary = safeSummary;
         }
-        batch.set(ref, payload);
+        await queueSet(ref, payload);
       }
 
-      for (const st of guestStarters.slice(0, 10)) {
+      for (const st of guestStarters) {
         const safeSteps = sanitizeMicroSteps(st.steps);
         if (safeSteps.length === 0 || !st.task.trim()) continue;
         const safeId =
           st.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100) ||
           makeDocId("st");
         const ref = doc(db, "users", uid, "starterSessions", safeId);
-        batch.set(ref, {
+        await queueSet(ref, {
           ownerId: uid,
           task: st.task.trim().slice(0, 1500),
           availableTime: (st.availableTime || "20 min").slice(0, 60),
@@ -638,7 +651,7 @@ export default function App() {
         });
       }
 
-      for (const dc of guestDayChecks.slice(0, 10)) {
+      for (const dc of guestDayChecks) {
         if (!dc.tasksText.trim()) continue;
         const safeId =
           dc.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100) ||
@@ -647,7 +660,7 @@ export default function App() {
         const payload: Record<string, unknown> = {
           ownerId: uid,
           title: (dc.title.trim() || "Denní plán").slice(0, 200),
-          tasksText: dc.tasksText.slice(0, 4000),
+          tasksText: dc.tasksText.slice(0, 15000),
           capacity: dc.capacity.slice(0, 120),
           result: dc.result,
           createdAt: serverTimestamp(),
@@ -659,10 +672,12 @@ export default function App() {
         if (dc.itemChoices && Object.keys(dc.itemChoices).length > 0) {
           payload.itemChoices = sanitizeItemChoices(dc.itemChoices);
         }
-        batch.set(ref, payload);
+        await queueSet(ref, payload);
       }
 
-      await batch.commit();
+      if (opCount > 0) {
+        await batch.commit();
+      }
       setLocalTodos([]);
       setLocalNotes([]);
       setLocalInterviews([]);
@@ -718,7 +733,7 @@ export default function App() {
     const todosQuery = query(
       collection(db, "users", uid, "todos"),
       where("ownerId", "==", uid),
-      limit(100)
+      limit(1000)
     );
 
     const today = getTodayDateString();
@@ -770,7 +785,7 @@ export default function App() {
     const notesQuery = query(
       collection(db, "users", uid, "notes"),
       where("ownerId", "==", uid),
-      limit(50)
+      limit(1000)
     );
 
     const unsubscribe = onSnapshot(
@@ -815,7 +830,7 @@ export default function App() {
     const interviewsQuery = query(
       collection(db, "users", uid, "interviews"),
       where("ownerId", "==", uid),
-      limit(20)
+      limit(1000)
     );
 
     const unsubscribe = onSnapshot(
@@ -864,7 +879,7 @@ export default function App() {
     const startersQuery = query(
       collection(db, "users", uid, "starterSessions"),
       where("ownerId", "==", uid),
-      limit(20)
+      limit(1000)
     );
 
     const unsubscribe = onSnapshot(
@@ -925,7 +940,7 @@ export default function App() {
     const dayChecksQuery = query(
       collection(db, "users", uid, "dayChecks"),
       where("ownerId", "==", uid),
-      limit(20)
+      limit(1000)
     );
 
     const unsubscribe = onSnapshot(
@@ -1155,11 +1170,13 @@ export default function App() {
       );
       if (completed.length === 0) return;
       try {
-        const batch = writeBatch(db);
-        for (const item of completed) {
-          batch.delete(doc(db, "users", uid, "todos", item.id));
+        for (let i = 0; i < completed.length; i += 400) {
+          const batch = writeBatch(db);
+          for (const item of completed.slice(i, i + 400)) {
+            batch.delete(doc(db, "users", uid, "todos", item.id));
+          }
+          await batch.commit();
         }
-        await batch.commit();
       } catch (error) {
         reportCloudIssue(error, OperationType.DELETE, `users/${uid}/todos`);
       }
@@ -1183,7 +1200,7 @@ export default function App() {
     items: SavedResourceItem[];
   }) => {
     const safeItems = note.items
-      .slice(0, 15)
+      .slice(0, 200)
       .map((item) => ({
         title: String(item.title || "").trim().slice(0, 300),
         detail: String(item.detail || "").trim().slice(0, 600),
@@ -1226,7 +1243,7 @@ export default function App() {
       items: safeItems,
       createdAt: Date.now(),
     };
-    setLocalNotes((prev) => [localNote, ...prev].slice(0, 30));
+    setLocalNotes((prev) => [localNote, ...prev]);
   };
 
   const handleDeleteNote = async (id: string) => {
@@ -1263,7 +1280,7 @@ export default function App() {
       return safeId;
     }
     const safeTitle = (sessionInput.title.trim() || "Rozhovor").slice(0, 200);
-    const safeStructure = (sessionInput.taskStructure || "").slice(0, 4000);
+    const safeStructure = (sessionInput.taskStructure || "").slice(0, 15000);
     const safeMessages = sanitizeInterviewMessages(sessionInput.messages);
     const safeDate = sanitizeDateStr(sessionInput.targetDate);
     const safeSummary = sanitizeInterviewSummary(sessionInput.summary);
@@ -1324,7 +1341,7 @@ export default function App() {
         createdAt: existing ? existing.createdAt : now,
         updatedAt: now,
       };
-      const next = [updated, ...prev.filter((s) => s.id !== safeId)].slice(0, 20);
+      const next = [updated, ...prev.filter((s) => s.id !== safeId)];
       writeLocalArray(INTERVIEWS_STORAGE_KEY, next);
       return next;
     });
@@ -1356,11 +1373,13 @@ export default function App() {
     if (uid) {
       if (cloudInterviews.length === 0) return;
       try {
-        const batch = writeBatch(db);
-        for (const item of cloudInterviews) {
-          batch.delete(doc(db, "users", uid, "interviews", item.id));
+        for (let i = 0; i < cloudInterviews.length; i += 400) {
+          const batch = writeBatch(db);
+          for (const item of cloudInterviews.slice(i, i + 400)) {
+            batch.delete(doc(db, "users", uid, "interviews", item.id));
+          }
+          await batch.commit();
         }
-        await batch.commit();
       } catch (error) {
         reportCloudIssue(error, OperationType.DELETE, `users/${uid}/interviews`);
       }
@@ -1466,7 +1485,7 @@ export default function App() {
         createdAt: existing ? existing.createdAt : now,
         updatedAt: now,
       };
-      const next = [updated, ...prev.filter((s) => s.id !== safeId)].slice(0, 20);
+      const next = [updated, ...prev.filter((s) => s.id !== safeId)];
       writeLocalArray(STARTERS_STORAGE_KEY, next);
       return next;
     });
@@ -1498,11 +1517,13 @@ export default function App() {
     if (uid) {
       if (cloudStarters.length === 0) return;
       try {
-        const batch = writeBatch(db);
-        for (const item of cloudStarters) {
-          batch.delete(doc(db, "users", uid, "starterSessions", item.id));
+        for (let i = 0; i < cloudStarters.length; i += 400) {
+          const batch = writeBatch(db);
+          for (const item of cloudStarters.slice(i, i + 400)) {
+            batch.delete(doc(db, "users", uid, "starterSessions", item.id));
+          }
+          await batch.commit();
         }
-        await batch.commit();
       } catch (error) {
         reportCloudIssue(
           error,
@@ -1532,7 +1553,7 @@ export default function App() {
     if (deletedSessionIdsRef.current.has(safeId)) {
       return safeId;
     }
-    const safeTasksText = sessionInput.tasksText.trim().slice(0, 4000);
+    const safeTasksText = sessionInput.tasksText.trim().slice(0, 15000);
     if (!safeTasksText) return safeId;
     const safeTitle = (sessionInput.title.trim() || "Denní plán").slice(0, 200);
     const safeCapacity = (
@@ -1605,7 +1626,7 @@ export default function App() {
         createdAt: existing ? existing.createdAt : now,
         updatedAt: now,
       };
-      const next = [updated, ...prev.filter((s) => s.id !== safeId)].slice(0, 20);
+      const next = [updated, ...prev.filter((s) => s.id !== safeId)];
       writeLocalArray(DAY_CHECKS_STORAGE_KEY, next);
       return next;
     });
@@ -1637,11 +1658,13 @@ export default function App() {
     if (uid) {
       if (cloudDayChecks.length === 0) return;
       try {
-        const batch = writeBatch(db);
-        for (const item of cloudDayChecks) {
-          batch.delete(doc(db, "users", uid, "dayChecks", item.id));
+        for (let i = 0; i < cloudDayChecks.length; i += 400) {
+          const batch = writeBatch(db);
+          for (const item of cloudDayChecks.slice(i, i + 400)) {
+            batch.delete(doc(db, "users", uid, "dayChecks", item.id));
+          }
+          await batch.commit();
         }
-        await batch.commit();
       } catch (error) {
         reportCloudIssue(error, OperationType.DELETE, `users/${uid}/dayChecks`);
       }

@@ -79,7 +79,7 @@ service cloud.firestore {
         && data.context.size() <= 300
         && data.items is list
         && data.items.size() >= 1
-        && data.items.size() <= 15
+        && data.items.size() <= 200
         && data.items[0] is map
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -96,9 +96,9 @@ service cloud.firestore {
         && data.title.size() >= 1
         && data.title.size() <= 200
         && data.taskStructure is string
-        && data.taskStructure.size() <= 4000
+        && data.taskStructure.size() <= 15000
         && data.messages is list
-        && data.messages.size() <= 500
+        && data.messages.size() <= 2000
         && (data.messages.size() == 0 || data.messages[0] is map)
         && data.completed is bool
         && data.targetDate is string
@@ -131,7 +131,7 @@ service cloud.firestore {
         && data.encouragement.size() <= 500
         && data.steps is list
         && data.steps.size() >= 1
-        && data.steps.size() <= 500
+        && data.steps.size() <= 2000
         && data.steps[0] is map
         && data.round is int
         && data.round >= 1
@@ -155,7 +155,7 @@ service cloud.firestore {
         && data.title.size() <= 200
         && data.tasksText is string
         && data.tasksText.size() >= 1
-        && data.tasksText.size() <= 4000
+        && data.tasksText.size() <= 15000
         && data.capacity is string
         && data.capacity.size() >= 1
         && data.capacity.size() <= 120
@@ -167,9 +167,9 @@ service cloud.firestore {
         && data.result.gentleTip is string
         && data.result.gentleTip.size() <= 600
         && data.result.schedule is list
-        && data.result.schedule.size() <= 40
+        && data.result.schedule.size() <= 200
         && (!('userVerdict' in data) || (data.userVerdict is string && data.userVerdict.size() <= 40))
-        && (!('itemChoices' in data) || (data.itemChoices is map && data.itemChoices.size() <= 40))
+        && (!('itemChoices' in data) || (data.itemChoices is map && data.itemChoices.size() <= 200))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }

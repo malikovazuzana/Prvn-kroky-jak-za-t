@@ -408,7 +408,7 @@ export const VoiceInterviewTab: React.FC<VoiceInterviewTabProps> = ({
         title,
         summary: `Nejtěžší / nejasné: ${summaryData.unclearOrHardest}`,
         context: "Rozhovor",
-        items: items.slice(0, 15),
+        items: items.slice(0, 200),
       });
     }
   };

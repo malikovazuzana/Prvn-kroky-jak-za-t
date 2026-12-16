@@ -61,10 +61,10 @@ export function simulateInterviewCreateAllowed(
   if (typeof payload.title !== "string" || payload.title.length < 1 || payload.title.length > 200) {
     return false;
   }
-  if (typeof payload.taskStructure !== "string" || payload.taskStructure.length > 4000) {
+  if (typeof payload.taskStructure !== "string" || payload.taskStructure.length > 15000) {
     return false;
   }
-  if (!Array.isArray(payload.messages) || payload.messages.length > 500) return false;
+  if (!Array.isArray(payload.messages) || payload.messages.length > 2000) return false;
   if (typeof payload.completed !== "boolean") return false;
   if (typeof payload.targetDate !== "string" || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(payload.targetDate)) {
     return false;
@@ -100,7 +100,7 @@ export function simulateDayCheckCreateAllowed(
   if (typeof payload.title !== "string" || payload.title.length < 1 || payload.title.length > 200) {
     return false;
   }
-  if (typeof payload.tasksText !== "string" || payload.tasksText.length < 1 || payload.tasksText.length > 4000) {
+  if (typeof payload.tasksText !== "string" || payload.tasksText.length < 1 || payload.tasksText.length > 15000) {
     return false;
   }
   if (typeof payload.capacity !== "string" || payload.capacity.length < 1 || payload.capacity.length > 120) {

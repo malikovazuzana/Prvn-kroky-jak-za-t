@@ -109,19 +109,23 @@ export async function readJsonBody<T = Record<string, unknown>>(
   }
 }
 
+let cachedMainClient: GoogleGenAI | null = null;
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     throw new Error("MISSING_API_KEY");
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
+  if (!cachedMainClient) {
+    cachedMainClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
       },
-    },
-  });
+    });
+  }
+  return cachedMainClient;
 }
 
 let cachedBetaClient: GoogleGenAI | null = null;
@@ -270,130 +274,204 @@ async function withTransientRetry<T>(fn: () => Promise<T>): Promise<T> {
   throw lastError;
 }
 
+function toLowercaseJsonSchema(node: unknown): unknown {
+  if (!node || typeof node !== "object") return node;
+  if (Array.isArray(node)) {
+    return node.map((item) => toLowercaseJsonSchema(item));
+  }
+  const src = node as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (k === "type" && typeof v === "string") {
+      out[k] = v.toLowerCase();
+    } else {
+      out[k] = toLowercaseJsonSchema(v);
+    }
+  }
+  return out;
+}
+
 async function generateStructuredJson(
   ai: GoogleGenAI,
   options: {
     contents: string;
     systemInstruction: string;
     responseSchema: Record<string, unknown>;
-    preferFastModel?: boolean;
+    maxOutputTokens?: number;
     fastThinkingLevel?: ThinkingLevel;
     primaryTimeoutMs?: number;
   }
-) {
+): Promise<{ text: string }> {
   const {
     contents,
     systemInstruction,
     responseSchema,
-    preferFastModel = true,
+    maxOutputTokens = 1200,
     fastThinkingLevel = ThinkingLevel.MINIMAL,
-    primaryTimeoutMs = 26000,
+    primaryTimeoutMs = 12000,
   } = options;
 
-  const callModel = (model: string, thinkingLevel: ThinkingLevel) =>
-    ai.models.generateContent({
-      model,
-      contents,
-      config: {
-        systemInstruction,
-        thinkingConfig: { thinkingLevel },
-        responseMimeType: "application/json",
-        responseSchema,
-      },
+  const callLite = async (
+    thinkingLevel: ThinkingLevel,
+    timeoutMs: number
+  ): Promise<{ text: string }> => {
+    const res = await withTimeout(
+      ai.models.generateContent({
+        model: FAST_MODEL_NAME,
+        contents,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel },
+          maxOutputTokens,
+          responseMimeType: "application/json",
+          responseSchema,
+        },
+      }),
+      timeoutMs,
+      "PRIMARY_MODEL_TIMEOUT"
+    );
+    const txt = (res.text ?? "").trim();
+    if (!txt) {
+      throw new Error("EMPTY_AI_RESPONSE");
+    }
+    return { text: txt };
+  };
+
+  const lowerSchema = toLowercaseJsonSchema(responseSchema) as Record<
+    string,
+    unknown
+  >;
+
+  const callHydrogenInteraction = async (
+    timeoutMs: number
+  ): Promise<{ text: string }> => {
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: MODEL_NAME,
+        input: contents,
+        system_instruction: systemInstruction,
+        store: false,
+        generation_config: {
+          thinking_level: "low",
+        },
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: lowerSchema,
+        },
+      }),
+      timeoutMs,
+      "FALLBACK_MODEL_TIMEOUT"
+    );
+    const txt = (interaction.output_text ?? "").trim();
+    if (!txt) {
+      throw new Error("EMPTY_AI_RESPONSE");
+    }
+    return { text: txt };
+  };
+
+  return await new Promise<{ text: string }>((resolve, reject) => {
+    let settled = false;
+    let inflight = 0;
+    let backupStarted = false;
+    let wave2Started = false;
+    let wave3Started = false;
+    let lastError: unknown = new Error("PRIMARY_MODEL_TIMEOUT");
+
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+    const clearTimers = () => {
+      while (timers.length > 0) {
+        const t = timers.pop();
+        if (t !== undefined) clearTimeout(t);
+      }
+    };
+
+    const finishSuccess = (result: { text: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      resolve(result);
+    };
+
+    const finishError = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      reject(err);
+    };
+
+    const isRetryable = (err: unknown): boolean => {
+      const msg = err instanceof Error ? err.message : "";
+      return isTransientOrTimeoutError(err) || msg === "EMPTY_AI_RESPONSE";
+    };
+
+    const launch = (fn: () => Promise<{ text: string }>, onFail?: () => void) => {
+      if (settled) return;
+      inflight += 1;
+      fn().then(
+        (res) => {
+          inflight -= 1;
+          finishSuccess(res);
+        },
+        (err) => {
+          inflight -= 1;
+          if (settled) return;
+          if (!isRetryable(err)) {
+            finishError(err);
+            return;
+          }
+          lastError = err;
+          if (onFail) onFail();
+          if (inflight === 0 && backupStarted && wave2Started && wave3Started) {
+            finishError(lastError);
+          }
+        }
+      );
+    };
+
+    const startWave3 = () => {
+      if (settled || wave3Started) return;
+      wave3Started = true;
+      launch(() => callLite(ThinkingLevel.MINIMAL, 11500));
+    };
+
+    const startWave2 = () => {
+      if (settled || wave2Started) return;
+      wave2Started = true;
+      launch(() => callLite(ThinkingLevel.MINIMAL, 12000), () => {
+        if (!wave3Started && inflight === 0) {
+          startWave3();
+        }
+      });
+      launch(() => callHydrogenInteraction(14000));
+    };
+
+    const startBackup = () => {
+      if (settled || backupStarted) return;
+      backupStarted = true;
+      launch(() => callLite(ThinkingLevel.MINIMAL, primaryTimeoutMs), () => {
+        if (!wave2Started && inflight === 0) {
+          startWave2();
+        }
+      });
+    };
+
+    // Wave 1 primary: responds in ~1.1-2.5s when healthy with zero extra calls
+    launch(() => callLite(fastThinkingLevel, primaryTimeoutMs), () => {
+      if (!backupStarted) {
+        startBackup();
+      } else if (!wave2Started && inflight === 0) {
+        startWave2();
+      }
     });
 
-  // Stay strictly within Vercel maxDuration (60s) so clean JSON 503 is returned instead of HTTP 504 if retries are exhausted.
-  const deadlineAt = Date.now() + 48000;
-
-  const attempts: Array<{
-    model: string;
-    thinking: ThinkingLevel;
-    timeoutMs: number;
-    delayMs: number;
-  }> = preferFastModel
-    ? [
-        {
-          model: FAST_MODEL_NAME,
-          thinking: fastThinkingLevel,
-          timeoutMs: primaryTimeoutMs,
-          delayMs: 0,
-        },
-        {
-          model: FAST_MODEL_NAME,
-          thinking: ThinkingLevel.MINIMAL,
-          timeoutMs: 22000,
-          delayMs: 350,
-        },
-        {
-          model: FAST_MODEL_NAME,
-          thinking: ThinkingLevel.LOW,
-          timeoutMs: 20000,
-          delayMs: 700,
-        },
-        {
-          model: FAST_MODEL_NAME,
-          thinking: ThinkingLevel.MINIMAL,
-          timeoutMs: 18000,
-          delayMs: 1000,
-        },
-        {
-          model: FAST_MODEL_NAME,
-          thinking: ThinkingLevel.LOW,
-          timeoutMs: 16000,
-          delayMs: 1200,
-        },
-        {
-          model: FAST_MODEL_NAME,
-          thinking: ThinkingLevel.MINIMAL,
-          timeoutMs: 14000,
-          delayMs: 1500,
-        },
-      ]
-    : [
-        {
-          model: FAST_MODEL_NAME,
-          thinking: fastThinkingLevel,
-          timeoutMs: primaryTimeoutMs,
-          delayMs: 0,
-        },
-        {
-          model: FAST_MODEL_NAME,
-          thinking: ThinkingLevel.LOW,
-          timeoutMs: 22000,
-          delayMs: 350,
-        },
-        {
-          model: MODEL_NAME,
-          thinking: ThinkingLevel.LOW,
-          timeoutMs: 12000,
-          delayMs: 600,
-        },
-      ];
-
-  let lastError: unknown;
-  for (let i = 0; i < attempts.length; i++) {
-    const attempt = attempts[i];
-    if (attempt.delayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
-    }
-    const remainingMs = deadlineAt - Date.now();
-    if (remainingMs < 3500) {
-      break;
-    }
-    try {
-      return await withTimeout(
-        callModel(attempt.model, attempt.thinking),
-        Math.min(attempt.timeoutMs, remainingMs - 400),
-        i === 0 ? "PRIMARY_MODEL_TIMEOUT" : "FALLBACK_MODEL_TIMEOUT"
-      );
-    } catch (error) {
-      lastError = error;
-      if (!isTransientOrTimeoutError(error)) {
-        throw error;
-      }
-    }
-  }
-  throw lastError;
+    // Hedge #1 at 0.9s so slow queues are overtaken by a 1.1s fast lane
+    timers.push(setTimeout(startBackup, 900));
+    // Escalate at 2.2s to flash-lite #3 + secondary gemini-4-hydrogen pool
+    timers.push(setTimeout(startWave2, 2200));
+    // Fresh fast probe at 4.2s if prior slots hit transient high-demand
+    timers.push(setTimeout(startWave3, 4200));
+  });
 }
 
 interface StepsRequestBody {
@@ -518,47 +596,22 @@ export async function handleSteps(req: ApiRequest, res: ApiResponse): Promise<vo
       : [];
 
     const prompt = [
-      `Uživatel odkládá nebo řeší tento konkrétní úkol / problém (může být pracovní, školní, osobní, technický, komunikační i úřední): "${task}".`,
+      `Úkol uživatele: "${task}".`,
       isFollowUp
-        ? `Úvodní blok pro start byl: ${availableTime || "neuvedeno"} (nyní už ale pokračujeme dalšími koly bez ohledu na vypršení původního času).`
-        : `Dostupný čas pro tento první blok: ${availableTime || "neuvedeno"}.`,
-      `Aktuální energie: ${energy || "střední"}.`,
-      `Přesný důvod / překážka, proč to jde obtížně nebo proč se do toho nechce: "${obstacle || "neuvedeno"}".`,
+        ? `Úvodní blok: ${availableTime || "neuvedeno"} (už pokračujeme dalšími koly bez časového omezení).`
+        : `Úvodní čas: ${availableTime || "neuvedeno"}.`,
+      `Energie: ${energy || "střední"}.`,
+      `Překážka: "${obstacle || "neuvedeno"}".`,
       ...followUpSection,
       "",
-      "Navrhněte PŘESNĚ 3 promyšlené, maximálně konkrétní a okamžitě proveditelné mini-kroky ve spisovné, slušné češtině.",
-      "",
-      "JAZYK A TÓN (ZÁVAZNÉ):",
-      "- Používejte výhradně spisovnou, kultivovanou a zdvořilou češtinu se zdvořilým VYKÁNÍM (např. 'otevřete', 'napište', 'Vám', 'Vaše'). Nikdy netykejte a nepoužívejte hovorové výrazy.",
-      "",
-      "Jak přemýšlet nad jakýmkoliv zadáním a překážkou:",
-      "1. DIAGNOSTIKA PŘEKÁŽKY — vždy vyřešte přímo ten konkrétní důvod, proč to nejde:",
-      "   - 'Přijde mi to složité, nevím jak začít' / zahlcení: neplánujte celý projekt abstraktně. Vyizolujte miniaturní vstupní nebo navazující bod, který nevyžaduje žádné velké rozhodování.",
-      "   - 'Chybí mi zdroje / osnova, nevím jak na to' / nejasné zadání: zajistěte konkrétní záchytný bod (najít 1 vzor/článek, zkopírovat body zadání nebo sepsat 2 přesné otázky).",
-      "   - 'Bojím se, že to nebude dobré' / perfekcionismus / stud: vědomě držte nízkou laťku — pracujte s pracovním konceptem, který se postupně vylepšuje až v dalších kolech.",
-      "   - 'Jsem unavený/á' / nízká energie / nechuť / nuda: držte kroky mechanické, krátké a snadno splnitelné.",
-      "   - JAKÝKOLIV VLASTNÍ DŮVOD: vymyslete praktický a ohleduplný další krok přesně na tento problém.",
-      "",
-      "2. STAVBA 3 MINI-KROKŮ:",
+      "Pravidla:",
+      "- Vždy používejte zdvořilé VYKÁNÍ ve spisovné češtině.",
+      "- Navrhněte PŘESNĚ 3 maximálně konkrétní mini-kroky navázané na slova z úkolu (nikdy obecné 'rozdělte si úkol').",
       isFollowUp
-        ? [
-            "   - Krok 1: Okamžité navázání tam, kde skončil poslední krok (1 konkrétní dílčí výstup).",
-            "   - Krok 2: Posun hlavní části úkolu zase o krok dál směrem k cíli.",
-            "   - Krok 3: Ucelený mezivýsledek tohoto kola (nebo pokud už je úkol téměř hotový, konkrétní finální kontrola, úprava či dokončení/odeslání).",
-          ].join("\n")
-        : [
-            "   - Krok 1 (Start do 15 sekund — minimální odpor): nejmenší možný fyzický nebo digitální pohyb přímo v daném nástroji/situaci (1–3 min).",
-            "   - Krok 2 (Hmatatelný posun): plynule naváže na Krok 1 a udělá první malý, ale reálný kus práce přizpůsobený energii uživatele.",
-            "   - Krok 3 (Čistý mini-výsledek): uzavře tento první blok něčím viditelným (uložený základ, napsané 3 odrážky, připravený koncept, jasný záchytný bod pro další kolo).",
-          ].join("\n"),
-      "",
-      "3. PRAVIDLA KVALITY:",
-      "   - Každý krok musí obsahovat konkrétní slova a realitu uživatelova úkolu (název dokumentu, tabulky, prezentace, kapitoly, e-mailu, telefonu, formuláře apod.).",
-      "   - ZÁKAZ obecných frází typu 'rozdělte si úkol', 'udělejte si plán', 'zamyslete se nad tím', 'připravte si vše potřebné'.",
-      isFollowUp
-        ? "   - Každý ze 3 kroků musí být praktický mini-krok na 2–10 min, aby šlo plynule pokračovat až do konce úkolu."
-        : "   - Součet odhadovaných časů všech 3 kroků pro první blok by měl zhruba respektovat zadaný úvodní dostupný čas (pokud je to realistické).",
-      "   - V `encouragement` napište jednu slušnou, spisovnou, věcnou a povzbudivou větu ve vykání.",
+        ? "- Krok 1 naváže na předchozí krok, Krok 2 posune jádro úkolu, Krok 3 dá jasný mezivýsledek nebo finální úpravu."
+        : "- Krok 1 (start do 15 s), Krok 2 (malý posun dle energie), Krok 3 (viditelný první výsledek).",
+      "- Popis `detail` napište stručně v 1 větě.",
+      "- `encouragement`: 1 stručná, slušná povzbudivá věta ve vykání.",
     ].join("\n");
 
     const schema = {
@@ -566,28 +619,25 @@ export async function handleSteps(req: ApiRequest, res: ApiResponse): Promise<vo
       properties: {
         encouragement: {
           type: Type.STRING,
-          description:
-            "Jedna krátká, spisovná, slušná a povzbudivá věta v češtině (vykání) (max 22 slov).",
+          description: "1 krátká zdvořilá věta ve vykání (max 18 slov).",
         },
         steps: {
           type: Type.ARRAY,
-          description: "Přesně 3 malé konkrétní mikro-kroky.",
+          description: "Přesně 3 malé konkrétní mini-kroky.",
           items: {
             type: Type.OBJECT,
             properties: {
               title: {
                 type: Type.STRING,
-                description:
-                  "Krátký spisovný akční název mikro-kroku ve vykání nebo infinitivu (max 10 slov).",
+                description: "Krátký akční název (max 8 slov).",
               },
               detail: {
                 type: Type.STRING,
-                description:
-                  "Krátké spisovné upřesnění v 1–2 větách ve vykání, jak přesně krok udělat.",
+                description: "Stručná 1 věta ve vykání, jak krok udělat.",
               },
               estimatedMinutes: {
                 type: Type.STRING,
-                description: "Odhadovaná délka kroku, např. '3 min' nebo '5 min'.",
+                description: "Např. '3 min' nebo '5 min'.",
               },
             },
             required: ["title", "detail", "estimatedMinutes"],
@@ -601,8 +651,8 @@ export async function handleSteps(req: ApiRequest, res: ApiResponse): Promise<vo
       const response = await generateStructuredJson(ai, {
         contents: extraHint ? `${prompt}\n\n${extraHint}` : prompt,
         systemInstruction:
-          "Jste špičkový český průvodce pro překonávání prokrastinace a postupné dokončování pracovních, studijních i osobních úkolů krok za krokem. Komunikujete vždy spisovně, slušně a s úctou — zásadně uživateli VYKÁTE. Vždy navrhnete přesně 3 promyšlené, konkrétní a okamžitě proveditelné mini-kroky.",
-        preferFastModel: true,
+          "Jste rychlý český průvodce proti odkládání. Spisovně a slušně VYKÁTE. Vracíte stručně a věcně přesně 3 konkrétní mini-kroky bez limitu počtu kol.",
+        maxOutputTokens: 750,
         fastThinkingLevel: ThinkingLevel.MINIMAL,
         responseSchema: schema,
       });
@@ -683,7 +733,7 @@ export async function handleDayCheck(req: ApiRequest, res: ApiResponse): Promise
   try {
     const body = await readJsonBody<DayCheckRequestBody>(req);
     const tasksText =
-      typeof body.tasksText === "string" ? body.tasksText.trim().slice(0, 4000) : "";
+      typeof body.tasksText === "string" ? body.tasksText.trim().slice(0, 15000) : "";
     const capacity =
       typeof body.capacity === "string" ? body.capacity.trim().slice(0, 120) : "";
 
@@ -697,24 +747,20 @@ export async function handleDayCheck(req: ApiRequest, res: ApiResponse): Promise
     const ai = getGeminiClient();
 
     const prompt = [
-      "Uživatel si sepsal vše, co má v plánu na dnešní den:",
-      "---",
+      "Položky dnešního plánu:",
       tasksText,
-      "---",
-      `Jak se dnes cítí / jaká je jeho kapacita dne: ${capacity || "běžný den"}.`,
+      `Kapacita: ${capacity || "běžný den"}.`,
       "",
-      "Úkol pro AI: Rozvrhněte tyto položky do přehledného, realistického denního rozvrhu (časové bloky / části dne s přestávkami) a zdvořile, spisovně poraďte. Vždy uživateli VYKEJTE a nikdy nerozhodujte přísně za něj — konečné rozhodnutí si vždy udělá sám.",
-      "1. Posuďte orientační zátěž dne (lehky, primereny, pretizeny) a napište zdvořilý spisovný komentář (overallVerdict), kde připomenete, že konečné rozhodnutí je vždy na uživateli.",
-      "2. Vytvořte navržené rozvržení dne (schedule): každou položku zařaďte do konkrétní části dne nebo orientačního času (např. '09:00–10:00 · Dopoledne', '13:30–14:15 · Odpoledne', 'Večer v klidu'), přidejte krátkou spisovnou radu ve vykání a označte orientační doporučení AI (adviceType: 'doporucuji_dnes' nebo 'zvazit_odlozeni').",
-      "3. Přidejte krátkou zdvořilou radu na závěr (gentleTip) ve vykání.",
+      "Rozvrhněte VŠECHNY zadané položky do přehledných časových bloků bez omezení počtu. Pište stručně, spisovně a s VYKÁNÍM.",
     ].join("\n");
 
     const response = await generateStructuredJson(ai, {
       contents: prompt,
       systemInstruction:
-        "Jste podpůrný český plánovač dne. Rozvrhujete uživatelův den do realistických časových bloků a vždy komunikujete spisovnou, slušnou češtinou s zdvořilým VYKÁNÍM (nikdy netykejte). Finální rozhodnutí vždy necháváte s respektem na uživateli.",
-      preferFastModel: true,
+        "Jste rychlý a podpůrný český plánovač dne. Rozvrhujete všechny uživatelovy položky do časových bloků, komunikujete spisovně a s VYKÁNÍM a rozhodnutí necháváte na uživateli.",
+      maxOutputTokens: 2600,
       fastThinkingLevel: ThinkingLevel.MINIMAL,
+      primaryTimeoutMs: 12000,
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -956,7 +1002,9 @@ export async function handleInterview(
   try {
     const body = await readJsonBody<InterviewRequestBody>(req);
     const taskStructure =
-      typeof body.taskStructure === "string" ? body.taskStructure.trim() : "";
+      typeof body.taskStructure === "string"
+        ? body.taskStructure.trim().slice(0, 12000)
+        : "";
     const forceSummary = Boolean(body.forceSummary);
     const allMessages = Array.isArray(body.messages)
       ? body.messages
@@ -974,30 +1022,26 @@ export async function handleInterview(
       : [];
 
     const messages =
-      allMessages.length > 22
+      allMessages.length > 16
         ? [
             ...allMessages.slice(0, 2),
             {
               role: "assistant" as const,
-              text: `[Dřívější část rozhovoru (${allMessages.length - 18} zpráv) již proběhla — pokračujeme plynule dál.]`,
+              text: `[Předchozí část (${allMessages.length - 12} zpráv) hotová — pokračujeme dál.]`,
             },
-            ...allMessages.slice(-16),
+            ...allMessages.slice(-10),
           ]
         : allMessages;
 
     const allDeliveredSteps = Array.isArray(body.deliveredSteps)
       ? body.deliveredSteps
           .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
-          .map((s) => s.trim().slice(0, 200))
+          .map((s) => s.trim().slice(0, 160))
       : [];
 
     const deliveredSteps =
-      allDeliveredSteps.length > 36
-        ? [
-            ...allDeliveredSteps.slice(0, 6),
-            `... (${allDeliveredSteps.length - 30} předchozích mini-kroků už splněno) ...`,
-            ...allDeliveredSteps.slice(-24),
-          ]
+      allDeliveredSteps.length > 24
+        ? allDeliveredSteps.slice(-24)
         : allDeliveredSteps;
 
     const userTurnsCount = allMessages.filter((m) => m.role === "user").length;
@@ -1012,56 +1056,45 @@ export async function handleInterview(
         ? messages
             .map(
               (m) =>
-                `${m.role === "user" ? "Uživatel" : "AI průvodce"}: ${m.text}`
+                `${m.role === "user" ? "Uživatel" : "AI"}: ${m.text}`
             )
             .join("\n")
         : hasStructure
-        ? "(Rozhovor právě začíná — uživatel zadal úkol / strukturu.)"
-        : "(Rozhovor právě začíná — uživatel zatím nic nevyplnil.)";
+        ? "(Start s úkolem.)"
+        : "(Start bez zadaného úkolu.)";
 
     const deliveredStepsBlock =
       deliveredSteps.length > 0
         ? [
             "",
-            `Již dříve předané mini-kroky (${allDeliveredSteps.length} — NIKDY je neopakujte, pokračujte od nich dál k dokončení úkolu):`,
-            ...deliveredSteps.map((s, i) => `${i + 1}. ${s}`),
+            `Hotové mini-kroky (${allDeliveredSteps.length} — neopakovat): ${deliveredSteps.join(" | ")}`,
           ]
         : [];
 
     let stageInstruction: string;
     if (forceSummary) {
       stageInstruction =
-        "Uživatel rozhovor ukončil a chce závěrečný přehled. Nastavte `readyForSummary` na true, napište 1–2 zdvořilé věty ve vykání do `reply`, `steps` nechte `[]` a vyplňte kompletní `summary` (`unclearOrHardest`, `ignoreFirst15Min`, `focusNow`).";
+        "Uživatel ukončil rozhovor. `readyForSummary`=true, `reply`=1-2 věty ve vykání, `steps`=[], vyplňte `unclearOrHardest`, `ignoreFirst15Min` (2-3 položky) a `focusNow` (3 kroky plánu).";
     } else if (!hasTaskContext) {
       stageInstruction =
-        "Uživatel zatím neuvedl úkol. Zdvořile ho pozdravte ve vykání (1 krátká věta) a zeptejte se, na čem chce pracovat, abyste hned dal/a první 3 mini-kroky. Nastavte `readyForSummary` na false a `steps` na `[]`.";
+        "Zdvořile pozdravte ve vykání (1 věta) a zeptejte se na úkol. `readyForSummary`=false, `steps`=[].";
     } else {
       stageInstruction = [
-        "REŽIM KONTINUÁLNÍ POMOCI (BEZ LIMITŮ, DOKUD TO UŽIVATEL SÁM NEUKONČÍ):",
-        "- NIKDY rozhovor sami neukončujte (`readyForSummary` musí být VŽDY false).",
-        "- ZÁKAZ frází typu 'Pojďme si rozvrhnout kroky', 'Můžeme si to rozdělit' nebo 'Naplánujeme si postup'. ROVNOU dodejte konkrétní kroky a úkoly.",
-        "- `steps`: VŽDY vraťte PŘESNĚ 3 navazující, konkrétní mini-kroky (2–10 min), které se neopakují a vedou dál k dokončení úkolu.",
-        "- `reply`: max 2–3 zdvořilé věty ve spisovném VYKÁNÍ (1. osoba j. č.: 'připravil jsem'), bez meta-řečí — pojmenujte rovnou první pohyb a krátce se zeptejte na postup.",
-        "- `summary`: VŽDY průběžně aktualizujte 3-dílný přehled k aktuálnímu stavu úkolu:",
-        "   1) `unclearOrHardest`: co je teď nejnejasnější / nejtěžší (1–2 věty).",
-        "   2) `ignoreFirst15Min`: 2–3 konkrétní věci, ČEMU SE TEĎ VYHNOUT (co na prvních 15 minut ignorovat, aby se uživatel nezasekl).",
-        "   3) `focusNow`: 2–3 konkrétní body PLÁNU — na co se teď zaměřit (lze poslat do To-do listu).",
+        "- NIKDY rozhovor sami neukončujte (`readyForSummary`=false) a NIKDY nepoužívejte fráze 'pojďme si rozvrhnout'.",
+        "- `steps`: vraťte PŘESNĚ 3 navazující mini-kroky (každý s krátkým názvem a 1 stručnou větou `detail`).",
+        "- `reply`: max 2 zdvořilé věty ve vykání.",
+        "- `unclearOrHardest` (1 stručná věta) + `ignoreFirst15Min` (2-3 krátké věci, čemu se teď vyhnout).",
       ].join("\n");
     }
 
     const prompt = [
-      hasStructure
-        ? "Zadaný úkol nebo struktura od uživatele:"
-        : "Zadaný úkol předem: (uživatel jej uvádí v chatu).",
-      ...(hasStructure ? ["---", taskStructure.slice(0, 3500), "---"] : []),
+      hasStructure ? `Úkol:\n${taskStructure.slice(0, 4000)}` : "Úkol: v chatu.",
       "",
-      "Průběh rozhovoru:",
+      "Rozhovor:",
       historyBlock,
       ...deliveredStepsBlock,
       "",
       stageInstruction,
-      "",
-      "Jazyk: výhradně spisovná, zdvořilá čeština se slušným VYKÁNÍM ('Vám', 'Vaše', 'otevřete').",
     ].join("\n");
 
     const responseSchema = {
@@ -1069,93 +1102,77 @@ export async function handleInterview(
       properties: {
         reply: {
           type: Type.STRING,
-          description:
-            "Stručná odpověď ve spisovném vykání (max 2–3 věty). Bez meta-frází 'pojďme si rozvrhnout'.",
+          description: "Max 2 stručné věty ve spisovném vykání.",
         },
         readyForSummary: {
           type: Type.BOOLEAN,
-          description: forceSummary
-            ? "Musí být true."
-            : "Musí být VŽDY false.",
+          description: forceSummary ? "true" : "false",
         },
         steps: {
           type: Type.ARRAY,
           description: forceSummary
             ? "Prázdné []."
             : hasTaskContext
-            ? "Přesně 3 konkrétní navazující mini-kroky (neopakovat předchozí)."
+            ? "Přesně 3 konkrétní navazující mini-kroky."
             : "Prázdné [].",
           items: {
             type: Type.OBJECT,
             properties: {
-              title: {
-                type: Type.STRING,
-                description: "Krátký konkrétní název mini-kroku (max 10 slov).",
-              },
-              detail: {
-                type: Type.STRING,
-                description: "Stručné upřesnění v 1–2 větách ve vykání.",
-              },
-              estimatedMinutes: {
-                type: Type.STRING,
-                description: "Např. '3 min' nebo '5 min'.",
-              },
+              title: { type: Type.STRING, description: "Max 8 slov." },
+              detail: { type: Type.STRING, description: "1 stručná věta ve vykání." },
+              estimatedMinutes: { type: Type.STRING, description: "Např. '5 min'." },
             },
             required: ["title", "detail", "estimatedMinutes"],
           },
         },
         ...(includeSummary
           ? {
-              summary: {
-                type: Type.OBJECT,
-                description:
-                  "Třídílný přehled: nejtěžší místo, čemu se teď vyhnout a konkrétní plán.",
-                properties: {
-                  unclearOrHardest: {
-                    type: Type.STRING,
-                    description: "Co je teď nejnejasnější nebo nejtěžší.",
-                  },
-                  ignoreFirst15Min: {
-                    type: Type.ARRAY,
-                    description:
-                      "2 až 3 věci, čemu se teď vyhnout / na prvních 15 minut ignorovat.",
-                    items: { type: Type.STRING },
-                  },
-                  focusNow: {
-                    type: Type.ARRAY,
-                    description:
-                      "2 až 3 konkrétní kroky plánu, na co se teď zaměřit (do To-do listu).",
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        title: {
-                          type: Type.STRING,
-                          description: "Krátký název kroku plánu.",
-                        },
-                        detail: {
-                          type: Type.STRING,
-                          description: "Krátké upřesnění v 1–2 větách.",
-                        },
-                        estimatedMinutes: {
-                          type: Type.STRING,
-                          description: "Např. '5 min'.",
-                        },
-                      },
-                      required: ["title", "detail", "estimatedMinutes"],
-                    },
-                  },
-                },
-                required: [
-                  "unclearOrHardest",
-                  "ignoreFirst15Min",
-                  "focusNow",
-                ],
+              unclearOrHardest: {
+                type: Type.STRING,
+                description: "Co je teď nejtěžší / nejasné (1 věta).",
               },
+              ignoreFirst15Min: {
+                type: Type.ARRAY,
+                description: "2-3 konkrétní věci, čemu se teď vyhnout.",
+                items: { type: Type.STRING },
+              },
+              ...(forceSummary
+                ? {
+                    focusNow: {
+                      type: Type.ARRAY,
+                      description: "3 závěrečné kroky plánu.",
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          title: { type: Type.STRING },
+                          detail: { type: Type.STRING },
+                          estimatedMinutes: { type: Type.STRING },
+                        },
+                        required: ["title", "detail", "estimatedMinutes"],
+                      },
+                    },
+                  }
+                : {}),
             }
           : {}),
       },
       required: includeSummary
-        ? ["reply", "readyForSummary", "steps", "summary"]
+        ? forceSummary
+          ? [
+              "reply",
+              "readyForSummary",
+              "steps",
+              "unclearOrHardest",
+              "ignoreFirst15Min",
+              "focusNow",
+            ]
+          : [
+              "reply",
+              "readyForSummary",
+              "steps",
+              "unclearOrHardest",
+              "ignoreFirst15Min",
+            ]
         : ["reply", "readyForSummary", "steps"],
     };
 
@@ -1163,8 +1180,8 @@ export async function handleInterview(
       const response = await generateStructuredJson(ai, {
         contents: extraHint ? `${prompt}\n\n${extraHint}` : prompt,
         systemInstruction:
-          "Jste klidný, zdvořilý český průvodce rozhovorem. VŽDY vykáte a píšete spisovně. NIKDY neříkáte 'pojďme si rozvrhnout kroky' ani rozhovor sami neukončujete — při každé odpovědi k úkolu ROVNOU dodáte 3 konkrétní mini-kroky i přehled (co je nejtěžší, čemu se vyhnout a plán na co se zaměřit).",
-        preferFastModel: true,
+          "Jste rychlý, zdvořilý český průvodce. Vždy VYKÁTE. Bez meta-frází rovnou dáváte 3 konkrétní mini-kroky a stručně doplníte nejtěžší bod + čemu se vyhnout.",
+        maxOutputTokens: forceSummary ? 1000 : 850,
         fastThinkingLevel: ThinkingLevel.MINIMAL,
         responseSchema,
       });
@@ -1177,15 +1194,13 @@ export async function handleInterview(
           detail?: string;
           estimatedMinutes?: string;
         }>;
-        summary?: {
-          unclearOrHardest?: string;
-          ignoreFirst15Min?: string[];
-          focusNow?: Array<{
-            title?: string;
-            detail?: string;
-            estimatedMinutes?: string;
-          }>;
-        };
+        unclearOrHardest?: string;
+        ignoreFirst15Min?: string[];
+        focusNow?: Array<{
+          title?: string;
+          detail?: string;
+          estimatedMinutes?: string;
+        }>;
       }>(response.text);
     };
 
@@ -1247,28 +1262,9 @@ export async function handleInterview(
         ? "Připravil jsem pro Vás další konkrétní mini-kroky rovnou k provedení níže. Jakým bodem teď začnete?"
         : "Dobrý den, napište mi prosím nebo řekněte, na jakém úkolu pracujete, a rovnou Vám dám první 3 konkrétní mini-kroky.");
 
-    const rawFocusNow = Array.isArray(parsed.summary?.focusNow)
-      ? parsed.summary.focusNow
-          .filter(
-            (step) =>
-              step && typeof step.title === "string" && step.title.trim().length > 0
-          )
-          .map((step) => ({
-            title: step.title!.trim(),
-            detail:
-              typeof step.detail === "string" && step.detail.trim()
-                ? step.detail.trim()
-                : "Věnujte tomuto kroku jen pár soustředěných minut.",
-            estimatedMinutes:
-              typeof step.estimatedMinutes === "string" &&
-              step.estimatedMinutes.trim()
-                ? step.estimatedMinutes.trim()
-                : "5 min",
-          }))
-      : [];
-
-    const rawIgnore = Array.isArray(parsed.summary?.ignoreFirst15Min)
-      ? parsed.summary.ignoreFirst15Min
+    const rawFocusNow = normalizeSteps(parsed.focusNow);
+    const rawIgnore = Array.isArray(parsed.ignoreFirst15Min)
+      ? parsed.ignoreFirst15Min
           .filter(
             (item): item is string =>
               typeof item === "string" && item.trim().length > 0
@@ -1279,8 +1275,8 @@ export async function handleInterview(
     const normalizedSummary = includeSummary
       ? {
           unclearOrHardest:
-            (typeof parsed.summary?.unclearOrHardest === "string" &&
-              parsed.summary.unclearOrHardest.trim()) ||
+            (typeof parsed.unclearOrHardest === "string" &&
+              parsed.unclearOrHardest.trim()) ||
             "Překonat počáteční zahlcení a držet se jen jednoho konkrétního malého úseku bez tlaku na dokonalost.",
           ignoreFirst15Min:
             rawIgnore.length > 0
@@ -1290,7 +1286,9 @@ export async function handleInterview(
                   "Řešení celého úkolu najednou místo jednoho dílčího kroku",
                 ],
           focusNow:
-            rawFocusNow.length > 0 ? rawFocusNow : normalizedSteps.slice(0, 3),
+            forceSummary && rawFocusNow.length > 0
+              ? rawFocusNow
+              : normalizedSteps.slice(0, 3),
         }
       : undefined;
 

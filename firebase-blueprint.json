@@ -135,7 +135,7 @@
         },
         "items": {
           "type": "array",
-          "description": "Položky podkladu (maximálně 15 položek)."
+          "description": "Položky podkladu (maximálně 200 položek)."
         },
         "createdAt": {
           "type": "string",
@@ -171,12 +171,12 @@
         "taskStructure": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 4000,
+          "maxLength": 15000,
           "description": "Zadaná osnova nebo popis úkolu."
         },
         "messages": {
           "type": "array",
-          "description": "Historie zpráv a mini-kroků v rozhovoru (až 500 zpráv)."
+          "description": "Historie zpráv a mini-kroků v rozhovoru (až 2000 zpráv)."
         },
         "completed": {
           "type": "boolean",
@@ -250,7 +250,7 @@
         },
         "steps": {
           "type": "array",
-          "description": "Všechny dosud vygenerované mini-kroky (až 500 položek)."
+          "description": "Všechny dosud vygenerované mini-kroky (až 2000 položek)."
         },
         "round": {
           "type": "integer",
@@ -301,7 +301,7 @@
         "tasksText": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 4000,
+          "maxLength": 15000,
           "description": "Zadané povinnosti a úkoly dne."
         },
         "capacity": {
